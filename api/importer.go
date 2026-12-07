@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -292,9 +293,14 @@ func (im *Importer) applyConfig() {
 	if v := strings.ToLower(c["FULL_DISK"]); v == "purge" || v == "keep" {
 		patch["full_disk"] = v
 	}
-	// BirdNET-Pi's PRIVACY_THRESHOLD is not on the same scale as ours (0 = off), so only on/off is taken over.
+	// BirdNET-Pi's PRIVACY_THRESHOLD is a percentage from 0 to 3 (0 = off, higher = stricter). Ours is a
+	// confidence limit (lower = stricter): 1 → 0.4, 2 → 0.3, 3 → 0.2.
 	if f, ok := num("PRIVACY_THRESHOLD"); ok {
-		patch["privacy_filter"] = f > 0
+		g := map[string]any{"enabled": f > 0}
+		if f > 0 {
+			g["threshold"] = math.Max(0.1, math.Min(0.5, 0.5-0.1*f))
+		}
+		patch["noise_filter"] = map[string]any{"human_voice": g}
 	}
 	if v := c["BIRDNETPI_URL"]; v != "" {
 		patch["public_url"] = v

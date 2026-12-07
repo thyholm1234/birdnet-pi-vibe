@@ -158,6 +158,8 @@
     img { border-radius: 9px; }
   }
   .brand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Desktop: sits at the bottom of the side menu (outside it, so phones can move it to the top). */
+  .nav-user { position: fixed; inset-block-end: 3.25rem; inset-inline-start: 0; inline-size: var(--nav-w); z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-5); font-size: var(--step--1); color: var(--muted); }
   .nav-status {
     margin-block-start: auto; display: flex; align-items: center; gap: var(--space-2);
     padding: var(--space-3); font-size: var(--step--1); color: var(--muted);
@@ -192,6 +194,7 @@
       }
     }
     .brand, .nav-status { display: none; }
+    .nav-user { inset-block: calc(env(safe-area-inset-top) + var(--space-2)) auto; inset-inline: auto var(--space-2); inline-size: auto; z-index: 4; padding: var(--space-1) var(--space-2); border-radius: 99px; background: color-mix(in oklab, var(--surface) 90%, transparent); border: 1px solid var(--border); backdrop-filter: blur(8px); }
     .site-footer { grid-column: 1; padding-block-end: calc(var(--tabbar-h) + var(--space-5) + var(--player-h, 0px) + env(safe-area-inset-bottom)); }
     main { padding-block: var(--space-5) var(--space-6); }
   }
@@ -493,6 +496,7 @@
     display: flex; justify-content: space-between; padding: 4px 8px; background: #0c0617; color: rgb(255 255 255 / .75);
     font-size: 0.8125rem; font-variant-numeric: tabular-nums; border-radius: 0 0 var(--radius) var(--radius);
   }
+  .live-private { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(70 70 70 / .55); color: #fff; font-weight: 650; pointer-events: none; }
   .live-overlay {
     position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: #fff; gap: var(--space-3);
     background: radial-gradient(circle at center, rgb(12 6 23 / .35), rgb(12 6 23 / .85));
@@ -690,6 +694,9 @@
 }
 
 @layer utilities {
+  .locked-out .nav, .locked-out .player, .locked-out .site-footer { display: none; }
+  .locked-out .shell { grid-template-columns: minmax(0, 1fr); }
+  .login-screen { max-inline-size: 26rem; margin: 12dvh auto 0; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
   }

@@ -43,7 +43,10 @@ export async function mount(root, { query }) {
         ${s.new_species.length ? html`<ul role="list" class="stack">${s.new_species.map((n) => html`
           <li class="row between"><a href="${speciesHref(n.sci)}" data-link>${n.com}</a><span class="muted">${prettyDate(n.first)}</span></li>`)}</ul>`
           : html`<p class="muted">Ingen nye arter i perioden.</p>`}
-      </section>`);
+      </section>
+      ${(s.filtered.voice + s.filtered.sounds + s.filtered.noise) ? html`<section class="card full"><div class="card-head"><h2>Sorteret fra</h2></div>
+        <p class="muted">Lydstykker, der er holdt ude af optagelserne i perioden. Der gemmes kun antal, aldrig lyd.</p>
+        <dl class="kv"><dt>Menneskestemmer</dt><dd>${num(s.filtered.voice)}</dd><dt>Andre menneskelyde</dt><dd>${num(s.filtered.sounds)}</dd><dt>Anden støj</dt><dd>${num(s.filtered.noise)}</dd></dl></section>` : ""}`);
     hydrateVars(root);
   };
   root.addEventListener("change", (e) => {

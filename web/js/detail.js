@@ -4,7 +4,7 @@ import { html, render, $, pct, prettyDate, speciesHref, hydrateVars } from "./ut
 import { avatar, hydratePhotos } from "./images.js";
 import { play } from "./player.js";
 import { specView, hydrateSpec } from "./specview.js";
-import { toast, withAuth } from "./ui.js";
+import { toast, withAuth, role } from "./ui.js";
 
 const dlg = $("#detail-dialog");
 
@@ -27,7 +27,7 @@ export async function openDetection(id) {
         </div>
       </div>
       ${d.audio ? html`
-        <div data-spec-id="${d.id}">${specView({ src: d.spectrogram, audio: d.audio, duration: d.duration })}</div>` : html`<p class="notice">Optagelsen er ikke gemt (slettet for at spare plads, eller importeret uden lyd).</p>`}
+        <div data-spec-id="${d.id}">${specView({ src: d.spectrogram, audio: d.audio, duration: d.duration })}</div>` : html`<p class="notice">${d.private ? "Lyd ikke gemt (stemme i nærheden)." : "Optagelsen er ikke gemt (slettet for at spare plads, eller importeret uden lyd)."}</p>`}
       <dl class="kv">
         <dt>Tid</dt><dd>${prettyDate(d.date)} kl. ${d.time}</dd>
         <dt>Sikkerhed</dt><dd><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span></dd>
@@ -39,7 +39,7 @@ export async function openDetection(id) {
           <a class="btn" href="${d.audio}" download>Hent lyd</a>` : ""}
         <a class="btn" href="${speciesHref(d.sci)}" data-link data-close>Om arten</a>
         <a class="btn ghost" href="https://www.xeno-canto.org/explore?query=${encodeURIComponent(d.sci)}" target="_blank" rel="noopener">Sammenlign på xeno-canto</a>
-        <button class="btn ghost danger" data-act="delete">Slet</button>
+        ${role() === "viewer" ? "" : html`<button class="btn ghost danger" data-act="delete">Slet</button>`}
       </div>
     </div>`);
   hydratePhotos(dlg);

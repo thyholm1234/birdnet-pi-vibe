@@ -2,7 +2,7 @@
 import { api } from "./api.js";
 import { $, $$, esc } from "./util.js";
 import { state } from "./state.js";
-import { toast } from "./ui.js";
+import { toast, logout, role } from "./ui.js";
 
 const theme = localStorage.getItem("bn-theme");
 if (theme && theme !== "auto") document.documentElement.dataset.theme = theme;
@@ -97,6 +97,7 @@ function connectEvents() {
     if (d.new_species) toast(`Ny art: ${d.com}!`, { action: "Se", href: `/arter/${encodeURIComponent(d.sci)}` });
     notify(d);
   });
+  es.addEventListener("privacy", (e) => document.dispatchEvent(new CustomEvent("privacy", { detail: JSON.parse(e.data) })));
   es.onopen = () => setStatus();
   es.onerror = () => setStatus("off", "Ingen forbindelse");
 }
@@ -132,6 +133,50 @@ async function setStatus(kind, label) {
   }
 }
 
+/* ------------------------------------------------------- full login screen -- */
+
+let lockedOut = false;
+
+/** The whole app is behind a login (access = viewer/private): show only the login screen. */
+function showLoginScreen() {
+  if (lockedOut) return;
+  lockedOut = true;
+  document.body.classList.add("locked-out");
+  const root = $("#view");
+  root.innerHTML = `<form class="login-screen card stack" id="screen-login">
+    <h1>${esc(state.config?.site_name || "BirdNET")}</h1>
+    <p class="muted">Log ind for at se fuglene.</p>
+    <label class="field"><span>Adgangskode</span><input type="password" name="password" autocomplete="current-password" required autofocus></label>
+    <p class="error" role="alert"></p>
+    <button class="btn primary">Log ind</button></form>`;
+  const form = $("#screen-login");
+  form.password.focus();
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("button", form);
+    btn.disabled = true; btn.textContent = "Logger ind…";
+    try {
+      await api.login(form.password.value);
+      location.reload();
+    } catch (err) {
+      $(".error", form).textContent = err.message;
+      btn.disabled = false; btn.textContent = "Log ind";
+      form.password.select();
+    }
+  });
+}
+document.addEventListener("auth-required", (e) => { if (e.detail?.view && state.config?.view_required) showLoginScreen(); });
+
+/** Tells the service worker whether the app is private (then it caches no data) and shows who is logged in. */
+function paintUser() {
+  const box = $("#nav-user");
+  if (!box) return;
+  const r = role();
+  if (!state.config?.auth_required || !r) { box.hidden = true; return; }
+  box.hidden = false;
+  $(".who", box).textContent = r === "admin" ? "Administrator" : "Gæst";
+}
+
 /* ---------------------------------------------------------------- boot -- */
 
 async function boot() {
@@ -144,6 +189,16 @@ async function boot() {
   }
   const applyConfig = () => { $("#site-name").textContent = state.config.site_name || "BirdNET"; };
   applyConfig();
+  navigator.serviceWorker?.controller?.postMessage({ type: "private", on: !!state.config.view_required });
+  navigator.serviceWorker?.ready.then((reg) => reg.active?.postMessage({ type: "private", on: !!state.config.view_required }));
+  paintUser();
+  document.addEventListener("auth-changed", paintUser);
+  $("#nav-logout")?.addEventListener("click", () => logout());
+  if (state.config.view_required && !state.config.logged_in) {
+    showLoginScreen();
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+    return;
+  }
   document.addEventListener("config-changed", applyConfig);
   await route();
   if (online) {

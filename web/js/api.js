@@ -22,12 +22,12 @@ async function request(method, url, body, headers = {}) {
     opts.body = body;
   }
   const res = await fetch(url, opts);
-  if (res.status === 401 && url !== "/api/login") {
-    document.dispatchEvent(new CustomEvent("auth-required"));
-  }
   if (!res.ok) {
-    let msg = `${res.status}`;
-    try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
+    let msg = `${res.status}`, view = false;
+    try { const j = await res.json(); msg = j.error || msg; view = !!j.view_required; } catch { /* not JSON */ }
+    if (res.status === 401 && url !== "/api/login") {
+      document.dispatchEvent(new CustomEvent("auth-required", { detail: { view } }));
+    }
     throw new ApiError(msg, res.status);
   }
   if (res.status === 204) return null;

@@ -16,13 +16,15 @@ import (
 
 // Settings is the single document shared with the analyzer (table settings, key "config").
 type Settings struct {
-	SiteName         string        `json:"site_name"`
-	Latitude         *float64      `json:"latitude"`
-	Longitude        *float64      `json:"longitude"`
-	Confidence       float64       `json:"confidence"`
-	Sensitivity      float64       `json:"sensitivity"`
-	Overlap          float64       `json:"overlap"`
-	SFThresh         float64       `json:"sf_thresh"`
+	SiteName    string   `json:"site_name"`
+	Latitude    *float64 `json:"latitude"`
+	Longitude   *float64 `json:"longitude"`
+	Confidence  float64  `json:"confidence"`
+	Sensitivity float64  `json:"sensitivity"`
+	Overlap     float64  `json:"overlap"`
+	SFThresh    float64  `json:"sf_thresh"`
+	// PrivacyFilter/PrivacyThreshold are the old single-group filter. They are only read to migrate
+	// old documents into NoiseFilter (see newSettingsStore); the analyzer uses NoiseFilter.
 	PrivacyFilter    bool          `json:"privacy_filter"`
 	PrivacyThreshold float64       `json:"privacy_threshold"`
 	ClipSeconds      float64       `json:"clip_seconds"`
@@ -53,7 +55,35 @@ type Settings struct {
 	FlickrAPIKey        string               `json:"flickr_api_key"`
 	FlickrUser          string               `json:"flickr_user"`
 	Notifications       NotificationSettings `json:"notifications"`
+	NoiseFilter         NoiseFilterSettings  `json:"noise_filter"`
+	DBBackup            bool                 `json:"db_backup"` // nightly copy of the database next to the clips
+	// Access: who may view the app (open, viewer, private). The hashes are never sent to a browser and are
+	// only changed through /api/access, never through PUT /api/settings.
+	Access      string `json:"access"`
+	ViewerHash  string `json:"viewer_hash"`
+	HATokenHash string `json:"ha_token_hash"`
+	ViewerSet   bool   `json:"viewer_set,omitempty"`   // computed for the browser
+	HATokenSet  bool   `json:"ha_token_set,omitempty"` // computed for the browser
 }
+
+// NoiseFilterGroup is one family of sounds the analyzer filters out.
+type NoiseFilterGroup struct {
+	Enabled   bool     `json:"enabled"`
+	Threshold float64  `json:"threshold"`
+	Classes   []string `json:"classes,omitempty"` // only for other_noise
+}
+
+// NoiseFilterSettings: keep human voices, human sounds and other noise out of recordings.
+type NoiseFilterSettings struct {
+	HumanVoice   NoiseFilterGroup `json:"human_voice"`
+	HumanSounds  NoiseFilterGroup `json:"human_sounds"`
+	OtherNoise   NoiseFilterGroup `json:"other_noise"`
+	Action       string           `json:"action"` // drop, no_audio
+	GuardSeconds float64          `json:"guard_seconds"`
+	MuteLive     bool             `json:"mute_live"`
+}
+
+var defaultNoiseClasses = []string{"Engine", "Siren", "Gun", "Power tools", "Fireworks", "Dog"}
 
 // FreqShiftSettings: lower the pitch of the live sound in the browser (hearing accessibility).
 type FreqShiftSettings struct {
@@ -110,6 +140,12 @@ func defaultSettings() Settings {
 		MQTT:        MQTTSettings{Topic: "birdnet", Discovery: "homeassistant"},
 		AudioFormat: "mp3", AudioBitrate: 128, FullDisk: "purge", LogLevel: "info",
 		FreqShift: FreqShiftSettings{PitchSemitones: -5}, Whitelist: []string{},
+		NoiseFilter: NoiseFilterSettings{
+			HumanVoice:  NoiseFilterGroup{Enabled: true, Threshold: 0.3},
+			HumanSounds: NoiseFilterGroup{Enabled: true, Threshold: 0.5},
+			OtherNoise:  NoiseFilterGroup{Threshold: 0.6, Classes: slices.Clone(defaultNoiseClasses)},
+			Action:      "drop", GuardSeconds: 6,
+		},
 		Notifications: NotificationSettings{
 			AppriseURLs: []string{}, OnlySpecies: []string{}, ExcludeSpecies: []string{},
 			Title: "Ny fugl: $comname", NewSpecies: true,
@@ -190,6 +226,9 @@ func (s *Settings) normalize() {
 	if s.PublicURL != "" && !isHTTPURL(s.PublicURL) {
 		s.PublicURL = ""
 	}
+	if s.Access != "viewer" && s.Access != "private" {
+		s.Access = "open"
+	}
 	s.HeartbeatURL = strings.TrimSpace(s.HeartbeatURL)
 	if s.HeartbeatURL != "" && !isHTTPURL(s.HeartbeatURL) {
 		s.HeartbeatURL = ""
@@ -214,6 +253,21 @@ func (s *Settings) normalize() {
 	s.FlickrUser = strings.TrimSpace(s.FlickrUser)
 	if s.ImageSource == "flickr" && s.FlickrAPIKey == "" {
 		s.ImageSource = "wikipedia" // Flickr needs a key
+	}
+	nf := &s.NoiseFilter
+	for _, g := range []*NoiseFilterGroup{&nf.HumanVoice, &nf.HumanSounds, &nf.OtherNoise} {
+		if g.Threshold == 0 || math.IsNaN(g.Threshold) {
+			g.Threshold = 0.5
+		}
+		g.Threshold = clamp(g.Threshold, 0.01, 0.99)
+	}
+	nf.OtherNoise.Classes = cleanList(nf.OtherNoise.Classes)
+	if nf.Action != "no_audio" {
+		nf.Action = "drop"
+	}
+	nf.GuardSeconds = clamp(nf.GuardSeconds, 0, 15)
+	if math.IsNaN(nf.GuardSeconds) {
+		nf.GuardSeconds = 6
 	}
 	n := &s.Notifications
 	if n.Title == "" {
@@ -258,6 +312,13 @@ func newSettingsStore(db *sql.DB) (*SettingsStore, error) {
 		if json.Unmarshal([]byte(raw), &keys) == nil {
 			if _, has := keys["image_source"]; !has {
 				s.ImageSource = ""
+			}
+			if _, has := keys["db_backup"]; !has {
+				s.DBBackup = clipsKind() != "local" // on by default when the clips live on a network share
+			}
+			// The single privacy filter became the human-voice group of the noise filter.
+			if _, has := keys["noise_filter"]; !has {
+				s.NoiseFilter.HumanVoice = NoiseFilterGroup{Enabled: s.PrivacyFilter, Threshold: s.PrivacyThreshold}
 			}
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -318,6 +379,7 @@ func (st *SettingsStore) Update(patch []byte, ifMatch string) (Settings, string,
 			}
 		}
 	}
+	next.Access, next.ViewerHash, next.HATokenHash = old.Access, old.ViewerHash, old.HATokenHash
 	if next.MQTT.Password == maskedSecret {
 		next.MQTT.Password = old.MQTT.Password
 	}
@@ -339,6 +401,24 @@ func (st *SettingsStore) Update(patch []byte, ifMatch string) (Settings, string,
 		go fn(s)
 	}
 	return s, tag, nil
+}
+
+// Mutate changes the stored settings in place (used for the access fields, which PUT /api/settings ignores).
+func (st *SettingsStore) Mutate(fn func(*Settings)) (Settings, error) {
+	st.mu.Lock()
+	next := st.cur
+	fn(&next)
+	next.normalize()
+	if err := st.save(next); err != nil {
+		st.mu.Unlock()
+		return Settings{}, err
+	}
+	s, subs := st.cur, st.subs
+	st.mu.Unlock()
+	for _, fn := range subs {
+		go fn(s)
+	}
+	return s, nil
 }
 
 func (st *SettingsStore) OnChange(fn func(Settings)) {
@@ -380,6 +460,8 @@ func restoreMaskedURLs(in, old []string) []string {
 
 // Public returns settings safe to send to a browser.
 func (s Settings) Public() Settings {
+	s.ViewerSet, s.HATokenSet = s.ViewerHash != "" || os.Getenv("VIEWER_PASSWORD") != "", s.HATokenHash != ""
+	s.ViewerHash, s.HATokenHash = "", ""
 	s.Notifications.AppriseURLs = slices.Clone(s.Notifications.AppriseURLs)
 	for i, u := range s.Notifications.AppriseURLs {
 		s.Notifications.AppriseURLs[i] = maskURL(u)

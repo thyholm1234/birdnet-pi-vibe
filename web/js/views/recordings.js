@@ -178,7 +178,7 @@ function row(d, showDate) {
         : html`<span class="icon-btn" aria-hidden="true"></span>`}
       <div>
         <a class="name" href="${speciesHref(d.sci)}" data-link>${d.com}</a>
-        <div class="sub"><span>${showDate ? `${prettyDate(d.date)} ` : ""}${hhmm(d.time)}</span><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span>${d.legacy ? html`<span class="imported">importeret</span>` : ""}</div>
+        <div class="sub"><span>${showDate ? `${prettyDate(d.date)} ` : ""}${hhmm(d.time)}</span><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span>${d.legacy ? html`<span class="imported">importeret</span>` : ""}${d.private && !d.audio ? html`<span class="imported">lyd ikke gemt (stemme i nærheden)</span>` : ""}</div>
       </div>
       <div class="spec ${d.audio ? "seekable" : ""}">${d.spectrogram
         ? html`<img src="${d.spectrogram}" alt="" loading="lazy" decoding="async">`

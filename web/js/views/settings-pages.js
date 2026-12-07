@@ -109,6 +109,14 @@ async function wireLists(root) {
   }
 }
 
+/** One group of the noise filter: a switch plus a sensitivity slider (low threshold = high sensitivity). */
+function noiseGroup(key, label, g, def, help = "") {
+  return html`<div class="stack">
+    ${switchRow(`noise_filter.${key}.enabled`, label, g.enabled, help)}
+    <div data-show-if="noise_filter.${key}.enabled=true">${range({ name: `noise_filter.${key}.threshold`, label: "Følsomhed", value: g.threshold, min: 0.05, max: 0.95, step: 0.05, fmt: "sens", def, help: "" })}</div>
+  </div>`;
+}
+
 /* ------------------------------------------------------------------ pages -- */
 
 export const PAGES = {};
@@ -173,9 +181,20 @@ PAGES.genkendelse = {
         <small>Kun arter, der forventes hos dig i denne uge, accepteres. Lavere tærskel tillader flere arter. Værdier fra 0,0005 til 0,99. <span class="def">Standard: 0,03</span> <button type="button" class="linklike" data-reset="sf_thresh" data-def="0.03">Nulstil til standard</button></small>
       </div>
       <div class="row"><button type="button" class="btn small" id="show-filter" data-local>Vis arter der passerer filteret nu</button></div>
-      <div id="filter-list"></div>`) + section("Privatliv", html`
-      ${switchRow("privacy_filter", "Privatlivsfilter", s.privacy_filter, "Gem aldrig lyd, hvor der høres menneskestemmer.")}
-      <div data-show-if="privacy_filter=true">${range({ name: "privacy_threshold", label: "Følsomhed over for stemmer", value: s.privacy_threshold, min: 0.01, max: 0.99, step: 0.01, fmt: "pct", def: 0.3, help: "Lavere værdi sorterer oftere lyd fra, når der muligvis tales." })}</div>`);
+      <div id="filter-list"></div>`) + section("Privatliv og støj", html`
+      <p class="muted">Lyd med menneskestemmer gemmes aldrig. Lavere tærskel = flere stykker sorteres fra.</p>
+      ${noiseGroup("human_voice", "Menneskestemmer", s.noise_filter.human_voice, 0.3)}
+      ${noiseGroup("human_sounds", "Andre menneskelyde", s.noise_filter.human_sounds, 0.5, "Fodtrin, klap, hoste og fløjt.")}
+      ${noiseGroup("other_noise", "Anden støj", s.noise_filter.other_noise, 0.6, "Fx motorer, sirener, skud, værktøj, fyrværkeri og hunde.")}
+      <label class="field" data-show-if="noise_filter.other_noise.enabled=true"><span>Støjklasser (én pr. linje)</span>
+        <textarea name="noise_filter.other_noise.classes" data-lines rows="3" spellcheck="false">${(s.noise_filter.other_noise.classes || []).join("\n")}</textarea>
+        <small>Navne på BirdNET-klasser, fx Engine, Siren, Gun, Power tools, Fireworks, Dog, Noise.</small></label>
+      <fieldset class="stack plain"><legend><strong>Når en menneskelyd høres</strong></legend>
+        <label class="radio"><input type="radio" name="noise_filter.action" value="drop" ${s.noise_filter.action === "drop" ? "checked" : ""}><span>Gem hverken fund eller lyd</span></label>
+        <label class="radio"><input type="radio" name="noise_filter.action" value="no_audio" ${s.noise_filter.action === "no_audio" ? "checked" : ""}><span>Gem fundet, men uden lyd og spektrogram</span></label>
+      </fieldset>
+      <label class="field"><span>Sikkerhedsmargen (sekunder)</span><input type="number" name="noise_filter.guard_seconds" min="0" max="15" step="1" value="${s.noise_filter.guard_seconds}"><small>Lyd så mange sekunder før og efter en menneskelyd kasseres også.</small></label>
+      ${switchRow("noise_filter.mute_live", "Dæmp «Lyt med» ved menneskestemmer", s.noise_filter.mute_live, "Appens live-lyd og live-spektrogram skjules i et øjeblik. Streams uden for appen (RTSP, HLS) filtreres ikke.")}`);
   },
   wire(root, { s }) {
     $("#show-filter", root).addEventListener("click", async () => {
@@ -273,6 +292,7 @@ async function loadSources(root) {
   try {
     const r = await api.get("streams");
     const rtsp = state.config.rtsp_port, hls = state.config.hls_port;
+    const cred = r.media ? `${encodeURIComponent(r.media.user)}:${encodeURIComponent(r.media.pass)}@` : "";
     const analyzer = r.analyzer?.streams || [];
     const cap = r.capture;
     const items = r.streams.filter((x) => !x.raw);
@@ -288,8 +308,8 @@ async function loadSources(root) {
             <span class="muted">${x.readers} lytter</span>
           </span>
         </div>
-        <small class="muted">RTSP (VLC, Home Assistant, Frigate, andre servere)</small>${copyField(`rtsp://${host}:${rtsp}/${x.name}`)}
-        <small class="muted">HLS (alle afspillere)</small>${copyField(`http://${host}:${hls}/${x.name}/index.m3u8`)}
+        <small class="muted">RTSP (VLC, Home Assistant, Frigate, andre servere)</small>${copyField(`rtsp://${cred}${host}:${rtsp}/${x.name}`)}
+        <small class="muted">HLS (alle afspillere)</small>${copyField(`http://${cred}${host}:${hls}/${x.name}/index.m3u8`)}
         ${a?.error ? html`<p class="notice warn">${a.error}</p>` : ""}
       </div>`;
     })}`);
@@ -330,7 +350,25 @@ function diagnose(r) {
 PAGES.lagring = {
   title: "Lagring", form: true,
   render({ s }) {
-    return section("Plads til optagelser", html`
+    return html`<section class="card stack"><h2>Hvor ligger optagelserne?</h2>
+        <div id="storage" class="stack"><p class="skeleton">&nbsp;</p></div>
+        <details><summary>Gem optagelserne på et netværksdrev (SMB eller NFS)</summary>
+          <div class="stack mt-4">
+            <p class="muted">Lyd og spektrogrammer kan ligge på en NAS eller en anden server. <strong>Databasen bliver altid på denne maskine</strong>, fordi SQLite over et netværksdrev er upålideligt. Drevet monteres af Docker, så det kan ikke ændres her: sæt linjerne i <code>.env</code> og kør <code>docker compose up -d</code> igen (eller kør <code>sudo ./install.sh --smb //nas/birdnet</code> / <code>--nfs server:/sti</code>).</p>
+            <p class="muted">SMB:</p>
+            <pre class="snippet">CLIPS_SMB_SHARE=//nas/birdnet
+CLIPS_SMB_ADDR=nas
+CLIPS_SMB_USER=bruger
+CLIPS_SMB_PASSWORD=kode
+COMPOSE_FILE=docker-compose.yml:docker-compose.smb.yml</pre>
+            <p class="muted">NFS (fx en Fedora-server):</p>
+            <pre class="snippet">CLIPS_NFS_SERVER=192.168.1.20
+CLIPS_NFS_PATH=/srv/birdnet
+COMPOSE_FILE=docker-compose.yml:docker-compose.nfs.yml</pre>
+            <p class="muted">Forsvinder drevet, gemmes fundene stadig, og lyden venter lokalt, til drevet er tilbage.</p>
+          </div>
+        </details></section>`
+    + section("Plads til optagelser", html`
       <div id="disk" class="stack"><p class="skeleton">&nbsp;</p></div>
       <div class="form-grid">
         <label class="field"><span>Slet optagelser ældre end (dage)</span><input name="retention_days" type="number" min="0" step="1" value="${s.retention_days}"><small>0 = gem altid</small></label>
@@ -341,6 +379,7 @@ PAGES.lagring = {
         <label class="radio"><input type="radio" name="full_disk" value="purge" ${s.full_disk === "purge" ? "checked" : ""}><span>Slet de ældste optagelser (bortset fra de bedste)</span></label>
         <label class="radio"><input type="radio" name="full_disk" value="keep" ${s.full_disk === "keep" ? "checked" : ""}><span>Behold alt og stop med at gemme lyd (fundene gemmes stadig)</span></label>
       </fieldset>
+      ${switchRow("db_backup", "Natlig sikkerhedskopi af databasen", s.db_backup, "Gemmes ved siden af optagelserne (de sidste 7 dage).")}
       <p class="muted">Fundene bliver altid i databasen – kun lydfilerne ryddes op.</p>`);
   },
   poll(root) { loadDisk(root); },
@@ -354,6 +393,16 @@ async function loadDisk(root) {
     const s = await api.get("system");
     if (!s.disk.total) { render(disk, html`<p class="muted">Diskforbrug kendes ikke.</p>`); return; }
     const used = 1 - s.disk.free / s.disk.total;
+    const st = s.storage, box = $("#storage", root);
+    if (st && box) {
+      const kind = { local: "Lokal disk", smb: "SMB-netværksdrev", nfs: "NFS-netværksdrev" }[st.kind] || st.kind;
+      render(box, html`<dl class="kv"><dt>Type</dt><dd>${kind}</dd><dt>Sti</dt><dd><code>${st.path}</code></dd>
+        <dt>Status</dt><dd>${st.ok ? "Forbundet" : `Utilgængelig – gemmer midlertidigt lokalt (${num(st.spool_files)} filer)`}</dd>
+        ${st.ok && st.free ? html`<dt>Ledig plads</dt><dd>${bytes(st.free)} af ${bytes(st.total)}</dd>` : ""}
+        ${st.ok && st.spool_files ? html`<dt>Venter lokalt</dt><dd>${num(st.spool_files)} filer (${bytes(st.spool_bytes)})</dd>` : ""}</dl>
+        ${st.ok ? "" : html`<p class="notice warn">${st.error}</p>`}
+        ${st.kind === "local" ? "" : html`<p class="muted">Databasen ligger lokalt.</p>`}`);
+    }
     render(disk, html`<div class="row between"><span>${bytes(s.disk.total - s.disk.free)} brugt af ${bytes(s.disk.total)}</span><span class="muted">Optagelser: ${bytes(s.clips_bytes)} · Database: ${bytes(s.db_bytes)}</span></div>
       <div class="progress" role="progressbar" aria-valuenow="${Math.round(used * 100)}" aria-valuemax="100" aria-label="Diskforbrug"><span data-p="${used.toFixed(3)}"></span></div>`);
     hydrateVars(disk);
@@ -596,6 +645,22 @@ PAGES.app = {
     + section("Hør højere fugle", html`
       ${switchRow("freqshift.enabled", "Frekvensforskydning i «Lyt med»", s.freqshift.enabled, "Sænker tonehøjden på live-lyden, så høje fuglestemmer kan høres ved nedsat hørelse. Spektrogrammet viser altid den rigtige frekvens.")}
       <div data-show-if="freqshift.enabled=true">${range({ name: "freqshift.pitch_semitones", label: "Sænkning", value: s.freqshift.pitch_semitones, min: -12, max: 0, step: 1, fmt: "st", def: -5, help: "Kræver HTTPS eller localhost." })}</div>`)
+    + (authOn ? section("Adgang", html`
+      <label class="field"><span>Hvem kan se appen?</span>
+        <select name="access_level" data-local>${[["open", "Alle på netværket (standard)"], ["viewer", "Kun med adgangskode (seer eller administrator)"], ["private", "Kun administratoren"]].map(([v, l]) => html`<option value="${v}" ${s.access === v ? "selected" : ""}>${l}</option>`)}</select>
+        <small>Gør appen sikker at åbne mod internettet. Fund, optagelser, placering og live-lyd er så kun for dem, der logger ind.</small></label>
+      <label class="field"><span>Seerkode ${s.viewer_set ? html`<span class="muted">(er sat)</span>` : ""}</span>
+        <input type="password" name="viewer_code" data-local autocomplete="new-password" placeholder="${s.viewer_set ? "Skriv en ny for at skifte" : "Mindst 6 tegn"}">
+        <small>Giver kun lov til at se, ikke ændre. Gemmes krypteret.</small></label>
+      <div class="row"><button type="button" class="btn primary small" id="save-access" data-local>Gem adgang</button>
+        ${s.viewer_set ? html`<button type="button" class="btn small" id="clear-viewer" data-local>Fjern seerkode</button>` : ""}</div>
+      <div class="stack">
+        <strong>Token til Home Assistant ${s.ha_token_set ? html`<span class="muted">(er sat)</span>` : ""}</strong>
+        <p class="muted">Bruges til REST-sensoren på <code>/api/ha</code>, når appen er låst. Vises kun én gang.</p>
+        <div><button type="button" class="btn small" id="new-ha-token" data-local>${s.ha_token_set ? "Lav nyt token" : "Lav token"}</button></div>
+        <div id="ha-token-out"></div>
+      </div>
+      <p class="muted">RTSP-, HLS- og WebRTC-portene (8554, 8888, 8889, 8189) går uden om denne adgang. Hold dem på dit lokale netværk og åbn kun port 443 mod internettet. Se README under «Åbn mod internettet».</p>`) : "")
     + section("Login og logning", html`
       ${authOn ? html`<p>Ændringer er beskyttet med en adgangskode. Brug knappen øverst på siden til at logge ind og ud.</p>`
         : html`<p class="notice">Ingen adgangskode er sat, så alle på netværket kan ændre indstillinger. Sæt <code>ADMIN_PASSWORD=din-kode</code> i <code>.env</code> og kør <code>docker compose up -d</code> igen.</p>`}
@@ -608,6 +673,24 @@ PAGES.app = {
     const btn = installButton();
     if (btn) $("#install-row", root).append(btn);
     $("#rerun-setup", root).addEventListener("click", () => import("../setup.js").then((m) => m.openSetup(true)));
+    const access = async (body, msg) => {
+      try {
+        const r = await withAuth(() => api.put("access", body));
+        if (r) { toast(msg); return r.data; }
+      } catch (e) { toast(e.message); }
+    };
+    $("#save-access", root)?.addEventListener("click", async () => {
+      const code = root.querySelector("[name=viewer_code]").value;
+      const body = { access: root.querySelector("[name=access_level]").value };
+      if (code) body.viewer_password = code;
+      if (await access(body, "Adgang gemt ✓")) location.reload();
+    });
+    $("#clear-viewer", root)?.addEventListener("click", async () => { if (await access({ viewer_password: "" }, "Seerkoden er fjernet")) location.reload(); });
+    $("#new-ha-token", root)?.addEventListener("click", async () => {
+      const r = await access({ new_ha_token: true }, "Nyt token lavet");
+      if (r?.ha_token) render($("#ha-token-out", root), html`<p class="notice warn">Kopiér det nu – det kan ikke vises igen.</p>${copyField(r.ha_token)}
+        <p class="muted">I configuration.yaml: <code>resource: ${location.origin}/api/ha?token=…</code></p>`);
+    });
     root.addEventListener("change", (e) => {
       if (e.target.name === "theme") {
         localStorage.setItem("bn-theme", e.target.value);

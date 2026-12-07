@@ -65,6 +65,7 @@ export async function mount(root, { query }) {
           <canvas id="live-canvas" width="960" height="360" aria-label="Live-spektrogram fra mikrofonen"></canvas>
           <div class="live-axis" aria-hidden="true">${[0, 3, 6, 9, 12].map((k, i, a) => html`<span class="${i === 0 ? "first" : i === a.length - 1 ? "last" : ""}" data-v="${k / 12}">${k === 0 ? "0" : k === 12 ? "12 kHz" : k}</span>`)}</div>
           <div class="live-tags" id="live-tags"></div>
+          <div class="live-private" id="live-private" hidden>Stemme – skjult</div>
           <div class="live-overlay" id="live-overlay">
             <div class="stack">
               <p id="live-msg">Se fuglesangen live, mens den sker.</p>
@@ -77,6 +78,7 @@ export async function mount(root, { query }) {
 
       <section class="card area-stats" aria-label="Tal for dagen">
         <div class="stat-row" id="stats">${[1, 2, 3, 4].map(() => html`<div class="stat"><strong class="skeleton">&nbsp;</strong><span>&nbsp;</span></div>`)}</div>
+        <p class="muted" id="filtered-note"></p>
         <div class="top-today stack" id="top-today"></div>
       </section>
 
@@ -96,6 +98,14 @@ export async function mount(root, { query }) {
 
   hydrateVars(root);
   // --- live spectrogram ---
+  const onPrivacy = (e) => {
+    const sec = e.detail?.seconds || 6;
+    spectro?.markPrivate(sec);
+    liveAudio.duck(sec);
+    const ov = $("#live-private", root);
+    if (ov) { ov.hidden = false; clearTimeout(onPrivacy.t); onPrivacy.t = setTimeout(() => { ov.hidden = true; }, sec * 1000); }
+  };
+  document.addEventListener("privacy", onPrivacy);
   spectro = new LiveSpectrogram($("#live-canvas", root), { windowSeconds: liveWindow });
   liveAudio.setRange(gain.min, gain.max);
   liveAudio.setPitch(state.config?.freqshift?.enabled ? state.config.freqshift.pitch_semitones : 0);
@@ -213,6 +223,7 @@ export async function mount(root, { query }) {
 
   return () => {
     document.removeEventListener("detection", onDetection);
+    document.removeEventListener("privacy", onPrivacy);
     clearInterval(timer);
     spectro?.destroy();
     liveAudio.stop();
@@ -237,6 +248,9 @@ function renderStats(root, s) {
   s.species ??= [];
   const newCount = s.species.filter((x) => x.new).length;
   const top = s.species.slice(0, 5).map((x) => ({ sci: x.sci, com: x.com, count: x.count }));
+  const f = s.filtered || {};
+  const nf = (f.voice || 0) + (f.sounds || 0) + (f.noise || 0);
+  $("#filtered-note", root).textContent = nf ? `${num(nf)} lydstykker sorteret fra${f.voice ? ` (${num(f.voice)} pga. stemmer)` : ""}.` : "";
   render($("#top-today", root), top.length ? html`<h3 class="muted">Mest aktive</h3>${hBars(top, { href: (i) => speciesHref(i.sci) })}` : html``);
   hydrateVars($("#top-today", root));
   render($("#stats", root), html`

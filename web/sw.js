@@ -20,6 +20,28 @@ self.addEventListener("activate", (e) => {
   })());
 });
 
+// When the app is behind a login, data and recordings must not be kept in the browser.
+let privateMode = null;
+async function isPrivate() {
+  if (privateMode === null) privateMode = !!(await caches.match("/__private"));
+  return privateMode;
+}
+
+self.addEventListener("message", (e) => {
+  if (e.data?.type === "private") {
+    privateMode = !!e.data.on;
+    e.waitUntil?.((async () => {
+      const c = await caches.open("flags");
+      if (privateMode) await c.put("/__private", new Response("1")); else await c.delete("/__private");
+    })());
+    if (privateMode) clear();
+  } else if (e.data?.type === "clear-caches") {
+    e.waitUntil?.(clear());
+    clear();
+  }
+});
+const clear = () => Promise.all([caches.delete(DATA), caches.delete(MEDIA)]);
+
 async function trim(cacheName, max) {
   const c = await caches.open(cacheName);
   const keys = await c.keys();
@@ -48,6 +70,7 @@ self.addEventListener("fetch", (e) => {
   // Recordings never change: cache-first (only whole responses, not range requests).
   if (url.pathname.startsWith("/media/")) {
     if (req.headers.has("range")) return;
+    if (privateMode === true) return; // network only
     e.respondWith(caches.open(MEDIA).then(async (c) => {
       const hit = await c.match(req);
       if (hit) return hit;
@@ -66,10 +89,10 @@ self.addEventListener("fetch", (e) => {
     e.respondWith((async () => {
       try {
         const res = await fetch(req);
-        if (res.ok) (await caches.open(DATA)).put(req, res.clone());
+        if (res.ok && !(await isPrivate())) (await caches.open(DATA)).put(req, res.clone());
         return res;
       } catch {
-        const hit = await caches.match(req);
+        const hit = (await isPrivate()) ? null : await caches.match(req);
         return hit || new Response(JSON.stringify({ error: "offline" }), { status: 503, headers: { "Content-Type": "application/json" } });
       }
     })());

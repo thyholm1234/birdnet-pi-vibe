@@ -65,6 +65,74 @@ Titel og tekst kan bruge `$comname $sciname $confidence $date $time $listenurl $
 sidste kræver en offentlig adresse (`public_url` eller `PUBLIC_URL`). Adresserne kan indeholde
 hemmeligheder og vises skjult efter de er gemt. Browser-beskeder er en separat, lokal mulighed.
 
+## Privatliv og støj
+
+BirdNET-modellen kender selv klasserne «Human vocal», «Human non-vocal» og «Human whistle» samt
+støj som motorer, sirener, skud, værktøj, fyrværkeri og hunde. Under **Indstillinger → Genkendelse**
+vælger du pr. gruppe, om den skal filtreres, og hvor følsomt (lavere tærskel = flere stykker sorteres
+fra). Vælg, om hele fundet skal droppes, eller om det gemmes uden lyd. En sikkerhedsmargen (standard 6 s)
+kasserer også lyd før og efter en menneskelyd, så en stemme ikke kan sidde i kanten af et klip.
+BirdWeather og notifikationer får aldrig lyd fra et sådant interval. Der tælles kun, hvor mange stykker
+der er sorteret fra (vist på Nu og Statistik), aldrig lyd. «Dæmp live» skjuler live-lyden i appen, men
+RTSP- og HLS-streams uden for appen filtreres ikke. Ved import fra BirdNET-Pi omregnes
+`PRIVACY_THRESHOLD` (0–3 %, 0 = fra) til tærsklen for stemmer: 1 → 0,4, 2 → 0,3, 3 → 0,2.
+
+## Optagelser på et netværksdrev (SMB eller NFS)
+
+Lyd og spektrogrammer kan ligge på en NAS eller en anden server. **Databasen bliver altid lokalt**,
+fordi SQLite over et netværksdrev er upålideligt. Sæt det op i `.env`, eller kør
+`sudo ./install.sh --smb //nas/birdnet` eller `sudo ./install.sh --nfs 192.168.1.20:/srv/birdnet`
+(scriptet tester forbindelsen først og giver danske fejlbeskeder):
+
+```bash
+# SMB
+CLIPS_SMB_SHARE=//nas/birdnet
+CLIPS_SMB_ADDR=nas
+CLIPS_SMB_USER=bruger
+CLIPS_SMB_PASSWORD=kode            # ingen kommaer
+COMPOSE_FILE=docker-compose.yml:docker-compose.smb.yml
+
+# NFS (fx en Fedora-server)
+CLIPS_NFS_SERVER=192.168.1.20
+CLIPS_NFS_PATH=/srv/birdnet
+COMPOSE_FILE=docker-compose.yml:docker-compose.nfs.yml
+```
+
+* Forsvinder drevet, gemmes fundene stadig i databasen, og lyden venter i en lokal spool (højst 2 GB), til
+  drevet er tilbage. Så flyttes den automatisk. Under **Indstillinger → Lagring** ses status.
+* Oprydning sletter intet, mens drevet er væk. Hver nat tages en kopi af databasen (de sidste 7) i
+  `backup/` ved siden af optagelserne.
+* Fedora som NFS-server: `sudo dnf install nfs-utils`, læg en linje i `/etc/exports`
+  (`/srv/birdnet 192.168.1.0/24(rw,sync,no_root_squash)`), `sudo exportfs -ra`,
+  `sudo firewall-cmd --permanent --add-service=nfs && sudo firewall-cmd --reload`, og
+  `sudo setsebool -P nfs_export_all_rw 1`. Tag gerne snapshots af mappen (btrfs + snapper), så
+  slettede optagelser kan fortrydes. Det erstatter ikke en backup på en anden disk.
+* Eksisterende optagelser flyttes med:
+  `docker run --rm -v app_birdnet-data:/from -v app_birdnet-clips:/to alpine cp -a /from/clips/. /to/`
+  (navnene på volumenerne afhænger af mappenavnet; se `docker volume ls`).
+
+## Åbn mod internettet
+
+1. Sæt `ADMIN_PASSWORD` (og gerne `VIEWER_PASSWORD` til gæster, der kun må se).
+2. Vælg **Indstillinger → App → Adgang**: «Kun med adgangskode» eller «Kun administratoren». Så er
+   fund, optagelser, placering og live-lyd skjult for alle, der ikke er logget ind, og appen viser kun en
+   login-skærm. Gæster kan ikke ændre noget (serveren svarer 403).
+3. Brug en omvendt proxy med HTTPS, fx Caddy:
+   ```
+   fugle.example.dk {
+       reverse_proxy localhost:8080
+   }
+   ```
+   og sæt `TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12` i `.env`, så `X-Forwarded-For/Proto` bliver troet
+   (det giver også sikre login-cookies og `Strict-Transport-Security`).
+4. Åbn kun port 443 på routeren, **ikke** 8554, 8888, 8889 eller 8189. De går uden om appens login. Vil du
+   alligevel beskytte dem, så aktiver `docker-compose.mediaauth.yml` (`MEDIA_USER` / `MEDIA_PASS` i
+   `.env`). Streams kræver så brugernavn og kode, også i VLC og Home Assistant
+   (`rtsp://bruger:kode@host:8554/navn`; administratoren ser adresserne under Indstillinger → Lyd).
+5. Home Assistants REST-sensor bruger et token, som laves under Adgang og vises én gang:
+   `resource: https://fugle.example.dk/api/ha?token=…`. MQTT påvirkes ikke.
+6. WebRTC-live over internettet kræver en TURN-server. Ellers bruger appen HLS via proxyen, som er beskyttet.
+
 ## Fuglebilleder
 
 Billedkilden vælges under **App**: Wikipedia (standard, ingen nøgle), Flickr eller ingen. Flickr

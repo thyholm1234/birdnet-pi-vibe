@@ -3,7 +3,8 @@
 // overwrite each other. Nothing is saved until "Gem" is pressed (only the theme applies at once).
 import { api } from "../api.js";
 import { html, raw, render, $, $$, copyText } from "../util.js";
-import { toast, withAuth, refreshAuth, requireLogin, logout, isLoggedIn } from "../ui.js";
+import { toast, withAuth, refreshAuth, requireLogin, logout, isLoggedIn, role } from "../ui.js";
+import { installButton } from "../install.js";
 import { state } from "../state.js";
 import { PAGES, ORDER } from "./settings-pages.js";
 
@@ -12,7 +13,33 @@ export const title = "Indstillinger";
 let etag = null;
 let settings = null;
 
+/** A viewer (guest) only gets the personal settings of this device. */
+function mountViewer(root) {
+  document.title = "Indstillinger";
+  render(root, html`<header class="page-head"><h1>Indstillinger</h1></header>
+    <section class="card stack"><h2>Denne enhed</h2>
+      <p class="muted">Du er logget ind som gæst. Resten af indstillingerne er kun for administratoren.</p>
+      <div class="row" id="install-row"></div>
+      <div class="row between"><span><strong>Tema</strong></span>
+        <div class="seg" role="radiogroup" aria-label="Tema">
+          ${[["auto", "Automatisk"], ["light", "Lyst"], ["dark", "Mørkt"]].map(([v, l]) => html`<label><input type="radio" name="theme" value="${v}" ${(localStorage.getItem("bn-theme") || "auto") === v ? "checked" : ""}>${l}</label>`)}
+        </div></div>
+      <div><button class="btn" type="button" id="viewer-logout">Log ud</button> <button class="btn primary" type="button" id="admin-login">Log ind som administrator</button></div>
+    </section>`);
+  const btn = installButton();
+  if (btn) $("#install-row", root).append(btn);
+  root.addEventListener("change", (e) => {
+    if (e.target.name === "theme") {
+      localStorage.setItem("bn-theme", e.target.value);
+      document.documentElement.dataset.theme = e.target.value === "auto" ? "" : e.target.value;
+    }
+  });
+  $("#viewer-logout", root).addEventListener("click", () => logout());
+  $("#admin-login", root).addEventListener("click", async () => { if (await requireLogin()) location.reload(); });
+}
+
 export async function mount(root, { params }) {
+  if (role() === "viewer") return mountViewer(root);
   const key = ORDER.includes(params.tab) ? params.tab : "sted";
   const page = PAGES[key];
   const [res] = await Promise.all([api.getWithEtag("settings"), refreshAuth()]);
@@ -164,6 +191,7 @@ const FMT = {
   n2: (v) => Number(v).toLocaleString("da-DK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
   s: (v) => `${Number(v).toLocaleString("da-DK")} s`,
   kbps: (v) => `${v} kbit/s`,
+  sens: (v) => `${v <= 0.25 ? "Høj" : v <= 0.5 ? "Middel" : "Lav"} (${Math.round(v * 100)}%)`,
   st: (v) => `${v} halvtoner`,
 };
 export { FMT };

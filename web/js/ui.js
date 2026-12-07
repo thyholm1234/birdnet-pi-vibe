@@ -23,19 +23,23 @@ const submitBtn = $(".primary", form);
 
 let pending = null; // one shared promise, so concurrent callers never open the dialog twice
 
-export const isLoggedIn = () => !state.config?.auth_required || !!state.config.logged_in;
+/** May this person change things? (No password set, or logged in as administrator.) */
+export const isLoggedIn = () => !state.config?.auth_required || state.config.role === "admin";
+export const canWrite = isLoggedIn;
+export const role = () => (state.config?.auth_required ? state.config.role || "" : "admin");
 
-function setLoggedIn(v) {
-  if (state.config) state.config.logged_in = v;
-  document.dispatchEvent(new CustomEvent("auth-changed", { detail: { loggedIn: v } }));
+function setRole(r) {
+  if (state.config) { state.config.role = r; state.config.logged_in = !!r; }
+  document.dispatchEvent(new CustomEvent("auth-changed", { detail: { loggedIn: r === "admin", role: r } }));
 }
+const setLoggedIn = (v) => setRole(v ? "admin" : (state.config?.role === "viewer" ? "viewer" : ""));
 
 /** Fetch the real login state from the server (never trust a cached value). */
 export async function refreshAuth() {
   try {
     const a = await api.get("auth");
-    if (state.config) state.config.auth_required = a.required;
-    setLoggedIn(a.logged_in);
+    if (state.config) { state.config.auth_required = a.required; state.config.view_required = a.view_required; }
+    setRole(a.role || "");
   } catch { /* offline: keep what we know */ }
   return isLoggedIn();
 }
@@ -59,9 +63,11 @@ export function requireLogin() {
       submitBtn.textContent = "Logger ind…";
       $(".error", form).textContent = "";
       try {
-        await api.login(form.password.value);
+        const r = await api.login(form.password.value);
+        // A viewer code opens the app, but changes still need the administrator code.
+        if (r.role !== "admin") { setRole(r.role); throw new Error("Det er seerkoden. Ændringer kræver administrator-adgangskoden."); }
         ok = true;
-        setLoggedIn(true);
+        setRole("admin");
         dlg.close();
       } catch (err) {
         $(".error", form).textContent = err.message;
@@ -85,8 +91,8 @@ export async function withAuth(fn) {
   try {
     return await fn();
   } catch (e) {
-    if (e?.status !== 401) throw e;
-    setLoggedIn(false);
+    if (e?.status !== 401 && e?.status !== 403) throw e;
+    setRole(state.config?.role === "viewer" ? "viewer" : "");
     if (!(await requireLogin())) return undefined;
     return await fn();
   }
@@ -94,7 +100,12 @@ export async function withAuth(fn) {
 
 export async function logout() {
   await api.logout();
-  setLoggedIn(false);
+  // Nothing from a private app may stay in the browser's caches on a shared computer.
+  navigator.serviceWorker?.controller?.postMessage({ type: "clear-caches" });
+  setRole("");
+  if (state.config?.view_required) location.href = "/";
 }
 
-document.addEventListener("auth-required", () => { if (state.config?.logged_in) setLoggedIn(false); });
+document.addEventListener("auth-required", () => {
+  if (state.config?.role === "admin") setRole("");
+});

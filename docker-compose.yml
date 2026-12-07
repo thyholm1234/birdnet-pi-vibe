@@ -90,6 +90,8 @@ services:
     environment:
       TZ: ${TZ:-Europe/Copenhagen}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      VIEWER_PASSWORD: ${VIEWER_PASSWORD:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       PUBLIC_URL: ${PUBLIC_URL:-}
       MTX_API: http://mediamtx:9997
       MTX_WEBRTC: http://mediamtx:8889

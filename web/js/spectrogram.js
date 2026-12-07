@@ -52,6 +52,9 @@ export class LiveSpectrogram {
 
   setWindow(seconds) { this.windowSeconds = seconds; }
 
+  /** A human sound was filtered: draw grey columns for the next few seconds. */
+  markPrivate(seconds) { this.privateUntil = performance.now() + seconds * 1000; }
+
   #fit() {
     const r = this.canvas.getBoundingClientRect();
     if (!r.width || !r.height) return;
@@ -114,6 +117,13 @@ export class LiveSpectrogram {
     if (n < 1) return;
     this.acc -= n;
     const h = canvas.height, data = this.column.data, { peak, binForY } = this;
+    if (now < (this.privateUntil || 0)) {
+      for (let y = 0; y < h; y++) { data[y * 4] = data[y * 4 + 1] = data[y * 4 + 2] = 70; data[y * 4 + 3] = 255; }
+      peak.fill(0);
+      ctx.drawImage(canvas, -n, 0);
+      for (let x = 0; x < n; x++) ctx.putImageData(this.column, canvas.width - n + x, 0);
+      return;
+    }
     for (let y = 0; y < h; y++) {
       const v = peak[binForY[y]];
       data[y * 4] = COLORMAP[v * 3];

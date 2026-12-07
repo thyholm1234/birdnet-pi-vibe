@@ -132,7 +132,17 @@ export class LiveAudio {
     }
   }
 
+  /** Silence "Lyt med" for a few seconds (a human sound was heard), then restore it. */
+  duck(seconds) {
+    if (!this.gain || this.wanted === false) return;
+    this.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    clearTimeout(this.duckTimer);
+    this.duckTimer = setTimeout(() => this.listen(this.wanted), seconds * 1000);
+  }
+
   listen(on) {
+    this.wanted = on;
     if (!this.gain) return;
     this.gain.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.05);
   }
