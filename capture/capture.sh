@@ -78,9 +78,9 @@ publish() {
   local name="$1"; shift
   ffmpeg -nostdin -hide_banner -loglevel error \
     -thread_queue_size 4096 "$@" \
-    -map 0:a -ac 1 -ar 48000 -c:a pcm_s16be \
+    -map 0:a ${AUDIO_FILTER:+-af "$AUDIO_FILTER"} -ac 1 -ar 48000 -c:a pcm_s16be \
       -f rtsp -rtsp_transport tcp "${MTX}/${name}_raw" \
-    -map 0:a -ac 1 -ar 48000 -c:a libopus -b:a "$OPUS_BITRATE" -application audio -frame_duration 20 \
+    -map 0:a ${AUDIO_FILTER:+-af "$AUDIO_FILTER"} -ac 1 -ar 48000 -c:a libopus -b:a "$OPUS_BITRATE" -application audio -frame_duration 20 \
       -f rtsp -rtsp_transport tcp "${MTX}/${name}" \
     2>"$STATE_DIR/$name.err"
 }
@@ -91,6 +91,7 @@ run_card() {
   trap 'kill $ff 2>/dev/null; exit 0' TERM INT
   # Input modes tried in turn until one keeps running.
   local modes=(
+    ${ALSA_INPUT:+"$ALSA_INPUT"}
     "-f alsa -sample_rate 48000 -channels $CHANNELS -i plughw:CARD=${id},DEV=0"
     "-f alsa -sample_rate 48000 -channels 2 -i hw:CARD=${id},DEV=0"
     "-f alsa -sample_rate 44100 -channels 2 -i hw:CARD=${id},DEV=0"

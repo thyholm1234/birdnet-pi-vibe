@@ -123,6 +123,7 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"logged_in":     a.auth.ok(r),
 		"rtsp_port":     envOr("RTSP_PORT", "8554"),
 		"hls_port":      envOr("HLS_PORT", "8888"),
+		"live_transport": envOr("LIVE_TRANSPORT", "auto"),
 		"version":       version,
 		"timezone":      time.Local.String(),
 	})

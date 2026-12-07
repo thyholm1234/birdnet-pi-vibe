@@ -10,7 +10,9 @@ export class LiveAudio {
     this.session = null;
   }
 
-  async start(name) {
+  // transport: "auto" (WebRTC, HLS fallback), "hls" (always through the backend
+  // proxy, works behind reverse proxies/CDNs) or "webrtc".
+  async start(name, transport = "auto") {
     await this.stop();
     this.ctx ??= new AudioContext({ latencyHint: "playback" });
     if (this.ctx.state === "suspended") await this.ctx.resume();
@@ -23,10 +25,16 @@ export class LiveAudio {
     this.gain.gain.value = 0;
     this.gain.connect(this.ctx.destination);
 
+    if (transport === "hls") {
+      await this.#hls(name);
+      this.mode = "HLS";
+      return this.mode;
+    }
     try {
       await this.#webrtc(name);
       this.mode = "WebRTC";
     } catch (err) {
+      if (transport === "webrtc") throw err;
       console.info("WebRTC unavailable, using HLS:", err.message);
       await this.#hls(name);
       this.mode = "HLS";
@@ -71,12 +79,24 @@ export class LiveAudio {
 
   async #hls(name) {
     const el = new Audio();
-    if (!el.canPlayType("application/vnd.apple.mpegurl")) {
-      throw new Error("Denne browser kan ikke afspille live-lyd uden WebRTC.");
-    }
+    const url = `/live/${encodeURIComponent(name)}/index.m3u8`;
     el.crossOrigin = "anonymous";
-    el.src = `/live/${encodeURIComponent(name)}/index.m3u8`;
     this.el = el;
+    if (el.canPlayType("application/vnd.apple.mpegurl")) {
+      el.src = url;
+    } else {
+      // Browsers without native HLS (Firefox, most Chrome) when WebRTC cannot reach the
+      // server (e.g. behind a router or reverse proxy): HLS via Media Source Extensions.
+      const { default: Hls } = await import("./vendor/hls.light.min.mjs");
+      if (!Hls.isSupported()) throw new Error("Denne browser kan ikke afspille live-lyd uden WebRTC.");
+      this.hls = new Hls({ enableWorker: false, lowLatencyMode: true, liveSyncDurationCount: 2 });
+      this.hls.loadSource(url);
+      this.hls.attachMedia(el);
+      await new Promise((resolve, reject) => {
+        this.hls.once(Hls.Events.MANIFEST_PARSED, resolve);
+        this.hls.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) reject(new Error(d.details)); });
+      });
+    }
     await el.play();
     const src = this.ctx.createMediaElementSource(el);
     src.connect(this.analyser);
@@ -93,6 +113,8 @@ export class LiveAudio {
       fetch(this.session, { method: "DELETE" }).catch(() => {});
       this.session = null;
     }
+    this.hls?.destroy();
+    this.hls = null;
     this.pc?.close();
     this.pc = null;
     if (this.el) { this.el.pause(); this.el.srcObject = null; this.el.removeAttribute("src"); this.el = null; }

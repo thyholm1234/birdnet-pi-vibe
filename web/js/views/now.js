@@ -86,7 +86,7 @@ export async function mount(root, { query }) {
     startBtn.setAttribute("aria-disabled", "true");
     $("#live-msg", root).textContent = "Forbinder…";
     try {
-      const mode = await liveAudio.start(name);
+      const mode = await liveAudio.start(name, state.config?.live_transport);
       spectro.attach(liveAudio.analyser, liveAudio.ctx.sampleRate);
       liveAudio.listen(listening);
       $("#live-overlay", root).hidden = true;

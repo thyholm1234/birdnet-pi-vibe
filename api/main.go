@@ -324,6 +324,9 @@ func (a *App) staticHandler() http.Handler {
 			file, p = filepath.Join(a.webDir, "index.html"), "/index.html"
 		}
 		switch {
+		case r.URL.Query().Get("v") != "" && p != "/index.html":
+			// Versioned by the build (?v=<hash>): the URL changes with every release.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		case strings.HasPrefix(p, "/icons/"):
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 		default:

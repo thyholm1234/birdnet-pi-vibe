@@ -26,7 +26,7 @@ await rm(out, { recursive: true, force: true });
 const files = await walk(src);
 const hash = createHash("sha256");
 const precache = [];
-const compressible = new Set([".html", ".js", ".css", ".svg", ".webmanifest", ".json"]);
+const compressible = new Set([".html", ".js", ".mjs", ".css", ".svg", ".webmanifest", ".json"]);
 
 for (const file of files.sort()) {
   const rel = "/" + relative(src, file).split("\\").join("/");
@@ -44,9 +44,34 @@ for (const file of files.sort()) {
 precache.push("/index.html");
 const version = hash.digest("hex").slice(0, 12);
 
+// Cache busting: every JS/CSS/manifest URL gets ?v=<build version>, so a new build is
+// never served from a browser or CDN cache (Cloudflare rewrites max-age for .js/.css).
+const versioned = /\.(m?js|css|webmanifest)$/;
+for (let i = 0; i < precache.length; i++) {
+  if (versioned.test(precache[i]) && !precache[i].startsWith("/js/vendor/")) precache[i] += `?v=${version}`;
+}
+const addV = (u) => `${u}?v=${version}`;
+function versionRefs(rel, text) {
+  if (rel.startsWith("js/vendor/")) return text;
+  if (rel.endsWith(".html")) {
+    return text.replace(/((?:href|src)=")(\/(?:js\/[^"?]+\.m?js|[^"/?]+\.css|manifest\.webmanifest))"/g,
+      (_m, a, u) => `${a}${addV(u)}"`);
+  }
+  if (/\.m?js$/.test(rel) && rel !== "sw.js") {
+    return text
+      .replace(/((?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'])(\.{1,2}\/[^"'?]+?\.m?js)(["'])/g,
+        (_m, a, u, b) => `${a}${u.includes("/vendor/") ? u : addV(u)}${b}`)
+      .replace(/(["'])(\/js\/[^"'?]+\.m?js)\1/g, (_m, q, u) => `${q}${u.startsWith("/js/vendor/") ? u : addV(u)}${q}`);
+  }
+  return text;
+}
+
 for (const file of files) {
   const rel = relative(src, file);
   let data = await readFile(file);
+  if (/\.(m?js|html)$/.test(rel) && rel !== "sw.js") {
+    data = Buffer.from(versionRefs(rel.split("\\").join("/"), data.toString()));
+  }
   if (rel === "sw.js") {
     data = Buffer.from(data.toString()
       .replace("__VERSION__", version)

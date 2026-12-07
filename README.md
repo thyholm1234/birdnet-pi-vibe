@@ -33,6 +33,13 @@ Hvert lydkort `<navn>` findes som:
 * WebRTC i appen (live-spektrogram og "Lyt med", ~0,3 s forsinkelse, kræver ingen IP-opsætning)
 * `<navn>_raw` – tabsfri PCM, som genkenderen lytter på
 
+### Bag en reverse proxy (nginx, Cloudflare …)
+
+WebRTC-lyden kræver, at browseren kan nå port `8189` direkte. Bag en proxy/CDN sættes
+`LIVE_TRANSPORT=hls`, så live-lyden altid går gennem appen selv (HLS, ~1–2 s forsinkelse).
+Alle JS/CSS-filer får `?v=<build-version>`, så en ny version aldrig hænger i en CDN- eller
+browsercache.
+
 ## Robusthed
 
 * USB-lydkort kan sættes i og tages ud mens det kører.

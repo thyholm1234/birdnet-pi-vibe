@@ -54,6 +54,8 @@ services:
       AUDIO_DEVICES: ${AUDIO_DEVICES:-auto}   # auto = every USB card · all · or card ids, e.g. "Device Mic2"
       AUDIO_CHANNELS: ${AUDIO_CHANNELS:-1}
       OPUS_BITRATE: ${OPUS_BITRATE:-96k}
+      ALSA_INPUT: ${ALSA_INPUT:-}           # optional ffmpeg input tried first, e.g. for multichannel interfaces
+      AUDIO_FILTER: ${AUDIO_FILTER:-}       # optional ffmpeg -af, e.g. pan=mono|c0=c0 (keep input 1)
       MTX_RTSP: rtsp://mediamtx:8554
     mem_limit: 96m
 
@@ -96,6 +98,7 @@ services:
       RTSP_PORT: ${RTSP_PORT:-8554}
       HLS_PORT: ${HLS_PORT:-8888}
       WEBRTC_ICE_PORT: ${WEBRTC_ICE_PORT:-8189}
+      LIVE_TRANSPORT: ${LIVE_TRANSPORT:-auto}   # auto · hls (always through this server) · webrtc
     ports:
       - "${WEB_PORT:-8080}:8080"
     healthcheck:
