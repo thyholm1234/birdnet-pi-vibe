@@ -23,7 +23,7 @@ export async function mount(root) {
     <header class="page-head"><div><p class="eyebrow">Opsætning</p><h1>Indstillinger</h1></div></header>
     <div class="settings">
       <nav class="settings-toc" aria-label="Afsnit">
-        <a href="#s-detect">Genkendelse</a><a href="#s-sources">Lydkilder</a><a href="#s-ha">Home Assistant</a>
+        <a href="#s-detect">Genkendelse</a><a href="#s-sources">Lydkilder</a><a href="#s-ha">Home Assistant</a><a href="#s-birdweather">BirdWeather</a>
         <a href="#s-species">Artslister</a><a href="#s-storage">Lagring</a><a href="#s-import">Import</a><a href="#s-app">App</a>
       </nav>
       <div class="settings-body">
@@ -83,6 +83,17 @@ export async function mount(root) {
                 ${copyField(location.origin)}
               </div>
             </details>
+          </form>
+        </section>
+
+        <section class="card" id="s-birdweather" aria-labelledby="h-bw">
+          <form data-section="birdweather" class="stack">
+            <div class="card-head"><h2 id="h-bw">BirdWeather</h2><span class="chip" id="bw-status">…</span></div>
+            <p class="muted"><a href="https://app.birdweather.com" target="_blank" rel="noopener">BirdWeather</a> er et verdenskort over fuglelyde. Din station sender lydklip og fund dertil. Opret en konto, tilføj en station på <a href="https://app.birdweather.com/account/stations" target="_blank" rel="noopener">app.birdweather.com/account/stations</a>, og indsæt stationens token her. Stationens placering på BirdWeather skal passe med placeringen i denne app.</p>
+            <label class="switch"><span><strong>Del med BirdWeather</strong></span><input type="checkbox" switch name="enabled" ${s.birdweather.enabled ? "checked" : ""}></label>
+            <label class="field"><span>Stationens token</span><input name="token" type="password" value="${s.birdweather.token}" autocomplete="off" spellcheck="false"></label>
+            <small class="muted">Når du slår det til, samtykker du til, at lydklip og fund deles med BirdWeather. Menneskestemmer sorteres fra, før lyd gemmes (hvis privatlivsfilteret er slået til). Fund, der ikke kan sendes, ligger i kø og sendes senere.</small>
+            <div class="row"><button class="btn primary small">Gem</button></div>
           </form>
         </section>
 
@@ -234,6 +245,7 @@ function formPatch(form) {
     })).filter((x) => x.url);
   }
   if (form.dataset.section === "mqtt") return { mqtt: { ...settings.mqtt, ...patch } };
+  if (form.dataset.section === "birdweather") return { birdweather: { ...settings.birdweather, ...patch } };
   return patch;
 }
 
@@ -466,6 +478,13 @@ async function loadSystem(root) {
       <dt>Disk</dt><dd>${s.disk.free ? `${bytes(s.disk.free)} fri af ${bytes(s.disk.total)}` : "ukendt"}</dd>`);
     const st = $("#mqtt-status", root);
     if (st) { st.textContent = mqttLabel(s.mqtt); st.className = `chip ${s.mqtt === "connected" ? "ok" : s.mqtt === "off" ? "" : "bad"}`; }
+    const bw = $("#bw-status", root);
+    if (bw) {
+      const b = s.birdweather;
+      bw.textContent = !b || !b.enabled ? "Slået fra" : b.error ? "Fejl" : b.queued ? `${b.queued} i kø` : b.last_ok ? "Sender" : "Klar";
+      bw.className = `chip ${b && b.enabled ? (b.error ? "bad" : "ok") : ""}`;
+      bw.title = b?.error || (b?.last_ok ? `Sidst sendt ${new Date(b.last_ok * 1000).toLocaleString()}` : "");
+    }
     const disk = $("#disk", root);
     if (disk && s.disk.total) {
       const used = 1 - s.disk.free / s.disk.total;
