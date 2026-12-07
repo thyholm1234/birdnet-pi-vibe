@@ -1,0 +1,104 @@
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS detections (
+  id          INTEGER PRIMARY KEY,
+  ts          INTEGER NOT NULL,
+  date        TEXT    NOT NULL,
+  time        TEXT    NOT NULL,
+  sci_name    TEXT    NOT NULL,
+  com_name    TEXT    NOT NULL,
+  confidence  REAL    NOT NULL,
+  source      TEXT    NOT NULL DEFAULT '',
+  lat REAL, lon REAL, cutoff REAL, week INTEGER, sens REAL, overlap REAL,
+  file        TEXT,
+  spectrogram TEXT,
+  duration    REAL,
+  legacy      INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS det_unique  ON detections(date, time, sci_name, source);
+CREATE INDEX        IF NOT EXISTS det_date    ON detections(date, time);
+CREATE INDEX        IF NOT EXISTS det_species ON detections(sci_name, ts);
+CREATE INDEX        IF NOT EXISTS det_ts      ON detections(ts);
+CREATE INDEX        IF NOT EXISTS det_conf    ON detections(sci_name, confidence);
+
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS status   (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+`
+
+func openDB(dataDir string) (*sql.DB, error) {
+	dsn := "file:" + filepath.Join(dataDir, "birdnet.db") +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)" +
+		"&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	return db, nil
+}
+
+// Detection is one row as the app sees it.
+type Detection struct {
+	ID          int64   `json:"id"`
+	TS          int64   `json:"ts"`
+	Date        string  `json:"date"`
+	Time        string  `json:"time"`
+	Sci         string  `json:"sci"`
+	Com         string  `json:"com"`
+	Confidence  float64 `json:"confidence"`
+	Source      string  `json:"source"`
+	Audio       string  `json:"audio,omitempty"`
+	Spectrogram string  `json:"spectrogram,omitempty"`
+	Duration    float64 `json:"duration,omitempty"`
+	Legacy      bool    `json:"legacy,omitempty"`
+}
+
+const detCols = `id, ts, date, time, sci_name, com_name, confidence, source,
+  COALESCE(file,''), COALESCE(spectrogram,''), COALESCE(duration,0), legacy`
+
+type scanner interface{ Scan(...any) error }
+
+func scanDetection(r scanner) (Detection, error) {
+	var d Detection
+	var file, spec string
+	var legacy int
+	err := r.Scan(&d.ID, &d.TS, &d.Date, &d.Time, &d.Sci, &d.Com, &d.Confidence, &d.Source,
+		&file, &spec, &d.Duration, &legacy)
+	if file != "" {
+		d.Audio = "/media/" + file
+	}
+	if spec != "" {
+		d.Spectrogram = "/media/" + spec
+	}
+	d.Legacy = legacy == 1
+	return d, err
+}
+
+func queryDetections(db *sql.DB, q string, args ...any) ([]Detection, error) {
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Detection{}
+	for rows.Next() {
+		d, err := scanDetection(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,39 @@
+# MediaMTX: one ingest per sound card, unlimited listeners over RTSP, WebRTC and HLS.
+logLevel: warn
+
+api: yes
+apiAddress: :9997
+metrics: no
+
+rtsp: yes
+rtspAddress: :8554
+
+rtmp: no
+srt: no
+
+hls: yes
+hlsAddress: :8888
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+# Set from HOST_IP through the MTX_WEBRTCADDITIONALHOSTS environment variable.
+webrtcAdditionalHosts: []
+
+# The API port (9997) is only reachable inside the compose network.
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+      - action: read
+      - action: playback
+      - action: api
+
+paths:
+  # Extra sources can be pulled in here, e.g. a network microphone:
+  # garden:
+  #   source: rtsp://192.168.1.60:554/audio
+  all_others:

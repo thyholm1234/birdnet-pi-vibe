@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f6f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b1210" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="Hør og se hvilke fugle der synger omkring dig – BirdNET i realtid.">
+  <title>BirdNET Stream</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="modulepreload" href="/js/app.js">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-now" viewBox="0 0 24 24"><path d="M3 12h3l2-6 4 12 3-9 2 3h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-files" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-bird" viewBox="0 0 24 24"><path d="M16 7h.01M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20m18-13 2 .5-2 .5M10 18v3m4-3.25V21M7 18a6 6 0 0 0 3.84-10.61" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-stats" viewBox="0 0 24 24"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="m16 9 5 6m0-6-5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <a class="skip" href="#view">Spring til indhold</a>
+
+  <div class="shell">
+    <nav class="nav" aria-label="Hovedmenu">
+      <a class="brand" href="/" data-link>
+        <img src="/icons/icon.svg" alt="" width="32" height="32">
+        <span class="brand-name" id="site-name">BirdNET</span>
+      </a>
+      <a href="/" data-link data-nav="now"><svg><use href="#i-now"/></svg><span>Nu</span></a>
+      <a href="/optagelser" data-link data-nav="files"><svg><use href="#i-files"/></svg><span>Optagelser</span></a>
+      <a href="/arter" data-link data-nav="species"><svg><use href="#i-bird"/></svg><span>Arter</span></a>
+      <a href="/statistik" data-link data-nav="stats"><svg><use href="#i-stats"/></svg><span>Statistik</span></a>
+      <a href="/indstillinger" data-link data-nav="settings"><svg><use href="#i-settings"/></svg><span>Indstillinger</span></a>
+      <p class="nav-status" id="live-status" role="status"><span class="dot"></span><span class="label">Forbinder…</span></p>
+    </nav>
+
+    <main id="view" tabindex="-1"></main>
+    <footer class="site-footer">
+      <p>Genkendelse med <a href="https://birdnet.cornell.edu/" rel="noopener" target="_blank">BirdNET</a>-modellen © K. Lisa Yang Center for Conservation Bioacoustics, Cornell Lab of Ornithology &amp; TU Chemnitz (CC BY-NC-SA 4.0). Bygger på BirdNET-Pi.</p>
+    </footer>
+  </div>
+
+  <!-- Persistent player: survives navigation between views -->
+  <section class="player" id="player" hidden aria-label="Afspiller">
+    <button class="icon-btn player-toggle" type="button" aria-label="Afspil"><svg><use href="#i-play"/></svg></button>
+    <div class="player-track">
+      <div class="player-meta"><strong class="player-title"></strong> <span class="player-sub muted"></span></div>
+      <div class="player-spec" role="slider" tabindex="0" aria-label="Spol" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <img alt="" decoding="async">
+        <canvas hidden></canvas>
+        <span class="playhead"></span>
+      </div>
+    </div>
+    <button class="icon-btn player-close" type="button" aria-label="Luk afspiller"><svg><use href="#i-close"/></svg></button>
+    <audio preload="none"></audio>
+  </section>
+
+  <div class="toasts" id="toasts" popover="manual" aria-live="polite"></div>
+
+  <dialog class="sheet" id="detail-dialog" closedby="any" aria-labelledby="detail-title"></dialog>
+  <dialog class="sheet wizard" id="setup-dialog" aria-labelledby="setup-title"></dialog>
+  <dialog class="sheet" id="login-dialog" closedby="any" aria-labelledby="login-title">
+    <form method="dialog" class="stack" id="login-form">
+      <h2 id="login-title">Log ind</h2>
+      <p class="muted">Ændringer kræver administrator-adgangskoden.</p>
+      <label class="field"><span>Adgangskode</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <p class="error" role="alert"></p>
+      <div class="row end"><button type="button" class="btn ghost" value="cancel" data-close>Annuller</button><button class="btn primary">Log ind</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

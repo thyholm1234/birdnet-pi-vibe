@@ -1,0 +1,110 @@
+# BirdNET Stream – a modern, low-resource rebuild of BirdNET-Pi.
+#
+#   USB sound card(s) ──► capture ──► mediamtx (RTSP / WebRTC / HLS hub) ──► analyzer (BirdNET)
+#                                          │                                      │
+#                                          └──► browsers, Home Assistant, VLC…    ▼
+#                                                                     /data (SQLite + clips)
+#                                                                               │
+#                                                     api (Go: PWA, REST, SSE, MQTT) ◄┘
+#
+# Start:  cp .env.example .env  &&  docker compose up -d --build
+# Open:   http://<host>:8080
+
+# Small, compressed container logs: kind to SD cards.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 2m
+    max-file: "2"
+
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:${MEDIAMTX_TAG:-latest}
+    restart: unless-stopped
+    logging: *logging
+    volumes:
+      - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    environment:
+      # The LAN address browsers use to reach this machine (needed for WebRTC).
+      MTX_WEBRTCADDITIONALHOSTS: ${HOST_IP:-}
+    ports:
+      - "${RTSP_PORT:-8554}:8554"          # RTSP  – VLC, Home Assistant, other servers
+      - "${HLS_PORT:-8888}:8888"           # HLS   – any player
+      - "${WEBRTC_PORT:-8889}:8889"        # WebRTC (WHEP) signalling
+      - "${WEBRTC_ICE_PORT:-8189}:8189/udp"
+      - "${WEBRTC_ICE_PORT:-8189}:8189/tcp"
+    mem_limit: 96m
+
+  capture:
+    build: ./capture
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [mediamtx]
+    # Hot-plugged USB sound cards show up without a restart (ALSA major 116).
+    volumes:
+      - /dev/snd:/dev/snd
+      - birdnet-data:/data                      # writes capture.json (what it found, in plain words)
+      - /lib/modules:/lib/modules:ro            # lets it load the USB sound driver if it is missing
+      - ${PULSE_DIR:-/run/user/1000/pulse}:/run/pulse:ro   # desktop sound server, used if it owns the card
+    device_cgroup_rules:
+      - "c 116:* rmw"
+    cap_add:
+      - SYS_MODULE
+    environment:
+      AUDIO_DEVICES: ${AUDIO_DEVICES:-auto}   # auto = every USB card · all · or card ids, e.g. "Device Mic2"
+      AUDIO_CHANNELS: ${AUDIO_CHANNELS:-1}
+      OPUS_BITRATE: ${OPUS_BITRATE:-96k}
+      MTX_RTSP: rtsp://mediamtx:8554
+    mem_limit: 96m
+
+  analyzer:
+    build: ./analyzer
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - birdnet-data:/data
+    environment:
+      TZ: ${TZ:-Europe/Copenhagen}
+      LANGUAGE: ${LANGUAGE:-da}
+      THREADS: ${ANALYZER_THREADS:-2}
+      MTX_API: http://mediamtx:9997
+      MTX_RTSP: rtsp://mediamtx:8554
+      API_URL: http://api:8080
+    mem_limit: 384m
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    restart: unless-stopped
+    logging: *logging
+    volumes:
+      - birdnet-data:/data
+      # Old BirdNET-Pi data to import: mount the old home folder (or a copy of it).
+      # It is read-only; recordings can be played from here without copying.
+      - ${LEGACY_DIR:-./legacy}:/import:ro
+    environment:
+      TZ: ${TZ:-Europe/Copenhagen}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      MTX_API: http://mediamtx:9997
+      MTX_WEBRTC: http://mediamtx:8889
+      MTX_HLS: http://mediamtx:8888
+      RTSP_PORT: ${RTSP_PORT:-8554}
+      HLS_PORT: ${HLS_PORT:-8888}
+      WEBRTC_ICE_PORT: ${WEBRTC_ICE_PORT:-8189}
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "/api", "-healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    mem_limit: 64m
+
+volumes:
+  birdnet-data:

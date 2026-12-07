@@ -1,0 +1,172 @@
+// App shell: routing with view transitions, live events, status and service worker.
+import { api } from "./api.js";
+import { $, $$, esc } from "./util.js";
+import { state } from "./state.js";
+import { toast } from "./ui.js";
+
+const theme = localStorage.getItem("bn-theme");
+if (theme && theme !== "auto") document.documentElement.dataset.theme = theme;
+
+const routes = [
+  { re: /^\/$/, nav: "now", load: () => import("./views/now.js") },
+  { re: /^\/optagelser\/?$/, nav: "files", load: () => import("./views/recordings.js") },
+  { re: /^\/arter\/?$/, nav: "species", load: () => import("./views/species.js") },
+  { re: /^\/arter\/(?<sci>[^/]+)\/?$/, nav: "species", load: () => import("./views/species.js") },
+  { re: /^\/statistik\/?$/, nav: "stats", load: () => import("./views/stats.js") },
+  { re: /^\/indstillinger\/?$/, nav: "settings", load: () => import("./views/settings.js") },
+];
+
+const viewRef = { el: $("#view") };
+let cleanup = null;
+let navToken = 0;
+
+async function route({ focus = false } = {}) {
+  const token = ++navToken;
+  const url = new URL(location.href);
+  const r = routes.find((x) => x.re.test(url.pathname)) || routes[0];
+  const params = url.pathname.match(r.re)?.groups || {};
+  const mod = await r.load();
+  if (token !== navToken) return;
+  const swap = async () => {
+    try { cleanup?.(); } catch { /* ignore */ }
+    cleanup = null;
+    // A fresh element per view drops every listener the previous view added.
+    const fresh = viewRef.el.cloneNode(false);
+    viewRef.el.replaceWith(fresh);
+    viewRef.el = fresh;
+    $$("[data-nav]").forEach((a) => (a.dataset.nav === r.nav ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
+    document.title = `${mod.title} · ${state.config?.site_name || "BirdNET Stream"}`;
+    const ret = mod.mount(fresh, { params, query: url.searchParams });
+    // Show the view as soon as its frame is rendered; data keeps streaming in.
+    ret?.then?.((c) => { if (token === navToken) cleanup = typeof c === "function" ? c : null; })
+      .catch((e) => {
+        if (e?.status !== 503) console.error(e);
+        fresh.insertAdjacentHTML("beforeend", e?.status === 503
+          ? `<p class="notice warn">Serveren svarer ikke lige nu – viser det, der er gemt. Prøver igen af sig selv.</p>`
+          : `<p class="notice bad">Noget gik galt: ${esc(e?.message)}</p>`);
+      });
+    if (focus) fresh.focus({ preventScroll: true });
+  };
+  if (document.startViewTransition && focus && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    document.startViewTransition(swap);
+  } else {
+    swap();
+  }
+}
+
+export function navigate(href, { replace = false } = {}) {
+  const url = new URL(href, location.href);
+  if (url.origin !== location.origin) { location.href = href; return; }
+  if (url.pathname + url.search === location.pathname + location.search) return;
+  history[replace ? "replaceState" : "pushState"](null, "", url);
+  scrollTo({ top: 0 });
+  route({ focus: true });
+}
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-link]");
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const href = a.getAttribute("href");
+  if (!href || href.startsWith("http")) return;
+  e.preventDefault();
+  a.closest("dialog")?.close();
+  navigate(href);
+});
+addEventListener("popstate", () => route({ focus: false }));
+
+/* --------------------------------------------------------- live events -- */
+
+function connectEvents() {
+  const es = new EventSource("/api/events");
+  es.addEventListener("detection", (e) => {
+    const d = JSON.parse(e.data);
+    document.dispatchEvent(new CustomEvent("detection", { detail: d }));
+    if (d.new_species) toast(`Ny art: ${d.com}!`, { action: "Se", href: `/arter/${encodeURIComponent(d.sci)}` });
+    notify(d);
+  });
+  es.onopen = () => setStatus();
+  es.onerror = () => setStatus("off", "Ingen forbindelse");
+}
+
+function notify(d) {
+  if (!document.hidden || window.Notification?.permission !== "granted") return;
+  navigator.serviceWorker?.ready.then((reg) => reg.showNotification(d.new_species ? `Ny art: ${d.com}` : d.com, {
+    body: `${Math.round(d.confidence * 100)}% sikker · ${d.time.slice(0, 5)}`,
+    icon: "/icons/icon-192.png", badge: "/icons/icon-192.png", tag: d.new_species ? `new-${d.sci}` : "detection",
+    data: { url: `/?detection=${d.id}` },
+  }));
+}
+
+async function setStatus(kind, label) {
+  const box = $("#live-status");
+  if (kind) {
+    box.querySelector(".dot").className = `dot ${kind}`;
+    box.querySelector(".label").textContent = label;
+    return;
+  }
+  try {
+    const s = await api.get("system");
+    const seen = s.analyzer_seen ? Date.now() / 1000 - s.analyzer_seen : Infinity;
+    const streams = s.analyzer?.streams || [];
+    const on = streams.some((x) => x.connected);
+    const k = seen < 90 && on ? "on" : seen < 90 ? "warn" : "off";
+    box.querySelector(".dot").className = `dot ${k}`;
+    box.querySelector(".label").textContent = k === "on" ? `Lytter (${streams.filter((x) => x.connected).length})` : k === "warn" ? "Venter på lyd" : "Genkender stoppet";
+    state.live = k === "on";
+  } catch {
+    box.querySelector(".dot").className = "dot off";
+    box.querySelector(".label").textContent = "Offline";
+  }
+}
+
+/* ---------------------------------------------------------------- boot -- */
+
+async function boot() {
+  let online = true;
+  try {
+    state.config = await api.get("config");
+  } catch {
+    online = false;
+    state.config = { site_name: "", show_images: false, setup_done: true, offline: true };
+  }
+  const applyConfig = () => { $("#site-name").textContent = state.config.site_name || "BirdNET"; };
+  applyConfig();
+  document.addEventListener("config-changed", applyConfig);
+  await route();
+  if (online) {
+    connectEvents();
+    setStatus();
+    setInterval(() => !document.hidden && setStatus(), 30000);
+  } else {
+    setStatus("off", "Serveren svarer ikke");
+  }
+
+  const det = new URL(location.href).searchParams.get("detection");
+  if (det) import("./detail.js").then((m) => m.openDetection(Number(det)));
+  if (!state.config.setup_done) import("./setup.js").then((m) => m.openSetup());
+
+  if ("serviceWorker" in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    // A new version took over: offer a reload instead of mixing old and new files.
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (hadController) toast("Ny version klar", { action: "Genindlæs", href: "#reload", timeout: 15000 });
+    });
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (e.data?.type === "navigate") navigate(e.data.url);
+    });
+  }
+  // Ask once for notifications, after the person has used the app a little.
+  document.addEventListener("detection", function ask() {
+    document.removeEventListener("detection", ask);
+    if (window.Notification && Notification.permission === "default" && matchMedia("(display-mode: standalone)").matches) {
+      toast("Vil du have besked om nye arter?", { action: "Ja tak", href: "#notify" });
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (e.target.closest('a[href="#notify"]')) { e.preventDefault(); Notification.requestPermission(); }
+    if (e.target.closest('a[href="#reload"]')) { e.preventDefault(); location.reload(); }
+  }, true);
+}
+
+boot();
