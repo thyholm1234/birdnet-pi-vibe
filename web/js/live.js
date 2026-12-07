@@ -27,16 +27,16 @@ export class LiveAudio {
     if (transport === "hls") {
       await this.#hls(name);
       this.mode = "HLS";
-      return this.mode;
-    }
-    try {
-      await this.#webrtc(name);
-      this.mode = "WebRTC";
-    } catch (err) {
-      if (transport === "webrtc") throw err;
-      console.info("WebRTC unavailable, using HLS:", err.message);
-      await this.#hls(name);
-      this.mode = "HLS";
+    } else {
+      try {
+        await this.#webrtc(name);
+        this.mode = "WebRTC";
+      } catch (err) {
+        if (transport === "webrtc") throw err;
+        console.info("WebRTC unavailable, using HLS:", err.message);
+        await this.#hls(name);
+        this.mode = "HLS";
+      }
     }
     if (this.pitch) await this.setPitch(this.pitch);
     return this.mode;
