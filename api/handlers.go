@@ -17,19 +17,21 @@ import (
 )
 
 type App struct {
-	db        *sql.DB
-	dataDir   string
-	webDir    string
-	legacyDir string
-	settings  *SettingsStore
-	hub       *Hub
-	ha        *HomeAssistant
-	importer  *Importer
-	auth      *Auth
-	kick      chan struct{}
-	mtxAPI    string
-	started   time.Time
-	usage     *usageCache
+	db            *sql.DB
+	dataDir       string
+	webDir        string
+	legacyDir     string
+	settings      *SettingsStore
+	hub           *Hub
+	ha            *HomeAssistant
+	importer      *Importer
+	auth          *Auth
+	kick          chan struct{}
+	mtxAPI        string
+	started       time.Time
+	usage         *usageCache
+	storage       *Storage
+	internalToken string
 }
 
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
@@ -85,6 +87,10 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/settings", a.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", a.auth.require(a.handlePutSettings))
 	mux.HandleFunc("POST /api/mqtt/test", a.auth.require(a.handleMQTTTest))
+	mux.HandleFunc("PUT /api/access", a.auth.require(a.handleAccess))
+	mux.HandleFunc("POST /api/notifications/test", a.auth.require(a.handleNotifyTest))
+	mux.HandleFunc("GET /api/species-filter", a.handleSpeciesFilter)
+	mux.HandleFunc("GET /api/image/{sci}", a.handleImage)
 	mux.HandleFunc("GET /api/import", a.handleImportStatus)
 	mux.HandleFunc("POST /api/import/upload", a.auth.require(a.handleImportUpload))
 	mux.HandleFunc("POST /api/import/preview", a.auth.require(a.handleImportPreview))
@@ -99,10 +105,21 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /media/", a.mediaHandler())
 	mux.Handle("/live/", a.liveProxy())
 	mux.Handle("/", a.staticHandler())
-	return securityHeaders(gzipJSON(mux))
+	return securityHeaders(gzipJSON(a.guard(mux)))
 }
 
-func (a *App) handleNotify(w http.ResponseWriter, _ *http.Request) {
+func (a *App) handleNotify(w http.ResponseWriter, r *http.Request) {
+	// The analyzer also reports "a human sound is being filtered now" here (for "mute live").
+	var body struct {
+		Privacy bool    `json:"privacy"`
+		Seconds float64 `json:"seconds"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	if body.Privacy {
+		a.hub.publish("privacy", map[string]float64{"seconds": body.Seconds})
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	select {
 	case a.kick <- struct{}{}:
 	default:
@@ -112,20 +129,33 @@ func (a *App) handleNotify(w http.ResponseWriter, _ *http.Request) {
 
 func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.settings.Get()
+	role := a.auth.role(r)
+	if a.auth.access() != "open" && role != "admin" && !(a.auth.access() == "viewer" && role == "viewer") {
+		// Not logged in: just enough to show the login screen (no coordinates, no names of places).
+		writeJSON(w, 200, map[string]any{"auth_required": true, "view_required": true, "logged_in": false, "role": "",
+			"site_name": s.SiteName, "version": version})
+		return
+	}
 	writeJSON(w, 200, map[string]any{
-		"site_name":     s.SiteName,
-		"latitude":      s.Latitude,
-		"longitude":     s.Longitude,
-		"language":      s.Language,
-		"show_images":   s.ShowImages,
-		"setup_done":    s.SetupDone,
-		"auth_required": a.auth.enabled(),
-		"logged_in":     a.auth.ok(r),
-		"rtsp_port":     envOr("RTSP_PORT", "8554"),
-		"hls_port":      envOr("HLS_PORT", "8888"),
-		"live_transport": envOr("LIVE_TRANSPORT", "auto"),
-		"version":       version,
-		"timezone":      time.Local.String(),
+		"site_name":            s.SiteName,
+		"latitude":             s.Latitude,
+		"longitude":            s.Longitude,
+		"language":             s.Language,
+		"show_images":          s.ShowImages,
+		"image_source":         s.ImageSource,
+		"freqshift":            s.FreqShift,
+		"minimal_spectrograms": s.MinimalSpectrograms,
+		"public_url":           s.PublicURL,
+		"setup_done":           s.SetupDone,
+		"auth_required":        a.auth.enabled(),
+		"logged_in":            a.auth.enabled() && role != "",
+		"role":                 role,
+		"view_required":        a.auth.access() != "open",
+		"rtsp_port":            envOr("RTSP_PORT", "8554"),
+		"hls_port":             envOr("HLS_PORT", "8888"),
+		"live_transport":       envOr("LIVE_TRANSPORT", "auto"),
+		"version":              version,
+		"timezone":             time.Local.String(),
 	})
 }
 
@@ -149,6 +179,7 @@ func (a *App) handleSummary(w http.ResponseWriter, r *http.Request) {
 	var allDet, allSp int
 	_ = a.db.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT sci_name) FROM detections`).Scan(&allDet, &allSp)
 	out["all_time"] = map[string]int{"detections": allDet, "species": allSp}
+	out["filtered"] = a.filteredCounts(date, date)
 
 	rows, err := a.db.Query(`SELECT sci_name, MAX(com_name), CAST(substr(time,1,2) AS INTEGER), COUNT(*), MAX(confidence), MAX(time)
 		FROM detections WHERE date = ? GROUP BY sci_name, substr(time,1,2)`, date)
@@ -205,6 +236,24 @@ func (a *App) handleSummary(w http.ResponseWriter, r *http.Request) {
 	recent, _ := queryDetections(a.db, `SELECT `+detCols+` FROM detections WHERE date = ? ORDER BY time DESC, id DESC LIMIT 8`, date)
 	out["recent"] = recent
 	writeJSON(w, 200, out)
+}
+
+// filteredCounts: how many sound snippets were filtered out per group (no audio, only counts).
+func (a *App) filteredCounts(from, to string) map[string]int {
+	out := map[string]int{"voice": 0, "sounds": 0, "noise": 0}
+	rows, err := a.db.Query(`SELECT grp, COALESCE(SUM(count),0) FROM filtered WHERE date BETWEEN ? AND ? GROUP BY grp`, from, to)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g string
+		var n int
+		if rows.Scan(&g, &n) == nil {
+			out[g] = n
+		}
+	}
+	return out
 }
 
 // handleDetections: filtered, keyset-paginated list (fast at any depth).
@@ -300,6 +349,7 @@ func (a *App) handleDeleteDetection(w http.ResponseWriter, r *http.Request) {
 		// Only our own clips are removed; imported files stay in the read-only folder.
 		if f.Valid && strings.HasPrefix(f.String, "clips/") {
 			os.Remove(filepath.Join(a.dataDir, filepath.Clean(f.String)))
+			os.Remove(filepath.Join(a.dataDir, "spool", filepath.Clean(f.String))) // not moved to the share yet
 		}
 	}
 	a.db.Exec(`DELETE FROM detections WHERE id = ?`, id)
@@ -475,7 +525,8 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	writeJSON(w, 200, map[string]any{"since": since, "daily": daily, "top": top, "new_species": newest, "hours": hours})
+	writeJSON(w, 200, map[string]any{"since": since, "daily": daily, "top": top, "new_species": newest, "hours": hours,
+		"filtered": a.filteredCounts(since, today())})
 }
 
 func (a *App) handleStreams(w http.ResponseWriter, r *http.Request) {
@@ -514,7 +565,12 @@ func (a *App) handleStreams(w http.ResponseWriter, r *http.Request) {
 	if b, err := os.ReadFile(filepath.Join(a.dataDir, "capture.json")); err == nil && json.Valid(b) {
 		capture = json.RawMessage(b)
 	}
-	writeJSON(w, 200, map[string]any{"streams": out, "hub_online": err == nil, "analyzer": analyzer, "capture": capture})
+	resp2 := map[string]any{"streams": out, "hub_online": err == nil, "analyzer": analyzer, "capture": capture}
+	if u := os.Getenv("MEDIA_USER"); u != "" && a.auth.role(r) == "admin" {
+		// Only the administrator sees the stream credentials (for VLC, Home Assistant …).
+		resp2["media"] = map[string]string{"user": u, "pass": os.Getenv("MEDIA_PASS")}
+	}
+	writeJSON(w, 200, resp2)
 }
 
 func (a *App) handleSystem(w http.ResponseWriter, r *http.Request) {
@@ -541,7 +597,13 @@ func (a *App) handleSystem(w http.ResponseWriter, r *http.Request) {
 	if a.db.QueryRow(`SELECT value FROM status WHERE key='birdweather'`).Scan(&bwRaw) == nil {
 		bw = json.RawMessage(bwRaw)
 	}
+	hub := a.hubOnline()
 	writeJSON(w, 200, map[string]any{
+		"storage":        a.storage.info(a.db),
+		"model":          modelInfo(a.db),
+		"timezone":       time.Local.String(),
+		"server_time":    time.Now().Format(time.RFC3339),
+		"services":       a.serviceStates(hub),
 		"birdweather":    bw,
 		"version":        version,
 		"uptime":         int(time.Since(a.started).Seconds()),
@@ -567,6 +629,10 @@ func (a *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	if a.auth.role(r) == "viewer" {
+		fail(w, http.StatusForbidden, "indstillinger er kun for administratoren")
+		return
+	}
 	s, tag := a.settings.Get()
 	w.Header().Set("ETag", tag)
 	writeJSON(w, 200, s.Public())
@@ -707,6 +773,22 @@ func (a *App) handleHA(w http.ResponseWriter, r *http.Request) {
 		out["last"] = a.ha.payload(d[0])
 	}
 	writeJSON(w, 200, out)
+}
+
+// modelInfo describes the BirdNET model the analyzer runs (it reports it in its status).
+func modelInfo(db *sql.DB) map[string]string {
+	info := map[string]string{"name": "BirdNET GLOBAL 6K", "version": "V2.4", "variant": "FP16"}
+	if raw, _ := statusJSON(db, "analyzer"); raw != nil {
+		var a struct {
+			Model map[string]string `json:"model"`
+		}
+		if json.Unmarshal(raw, &a) == nil {
+			for k, v := range a.Model {
+				info[k] = v
+			}
+		}
+	}
+	return info
 }
 
 func envOr(k, def string) string {

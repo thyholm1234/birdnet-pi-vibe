@@ -30,9 +30,10 @@ CREATE INDEX        IF NOT EXISTS det_species ON detections(sci_name, ts);
 CREATE INDEX        IF NOT EXISTS det_ts      ON detections(ts);
 CREATE INDEX        IF NOT EXISTS det_conf    ON detections(sci_name, confidence);
 
+CREATE TABLE IF NOT EXISTS filtered (date TEXT NOT NULL, hour INTEGER NOT NULL, grp TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(date, hour, grp));
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS status   (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
-`
+` + imageSchema
 
 func openDB(dataDir string) (*sql.DB, error) {
 	dsn := "file:" + filepath.Join(dataDir, "birdnet.db") +
@@ -45,6 +46,13 @@ func openDB(dataDir string) (*sql.DB, error) {
 	db.SetMaxOpenConns(4)
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("schema: %w", err)
+	}
+	// Added later: a detection kept without audio because a human sound was nearby.
+	var n int
+	if db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('detections') WHERE name='private'`).Scan(&n) == nil && n == 0 {
+		if _, err := db.Exec(`ALTER TABLE detections ADD COLUMN private INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
 	}
 	return db, nil
 }
@@ -63,19 +71,20 @@ type Detection struct {
 	Spectrogram string  `json:"spectrogram,omitempty"`
 	Duration    float64 `json:"duration,omitempty"`
 	Legacy      bool    `json:"legacy,omitempty"`
+	Private     bool    `json:"private,omitempty"` // audio withheld: a human sound was nearby
 }
 
 const detCols = `id, ts, date, time, sci_name, com_name, confidence, source,
-  COALESCE(file,''), COALESCE(spectrogram,''), COALESCE(duration,0), legacy`
+  COALESCE(file,''), COALESCE(spectrogram,''), COALESCE(duration,0), legacy, private`
 
 type scanner interface{ Scan(...any) error }
 
 func scanDetection(r scanner) (Detection, error) {
 	var d Detection
 	var file, spec string
-	var legacy int
+	var legacy, private int
 	err := r.Scan(&d.ID, &d.TS, &d.Date, &d.Time, &d.Sci, &d.Com, &d.Confidence, &d.Source,
-		&file, &spec, &d.Duration, &legacy)
+		&file, &spec, &d.Duration, &legacy, &private)
 	if file != "" {
 		d.Audio = "/media/" + file
 	}
@@ -83,6 +92,7 @@ func scanDetection(r scanner) (Detection, error) {
 		d.Spectrogram = "/media/" + spec
 	}
 	d.Legacy = legacy == 1
+	d.Private = private == 1
 	return d, err
 }
 

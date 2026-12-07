@@ -1,11 +1,20 @@
 // Thin fetch wrapper. GET requests are cached by the service worker for offline use.
 
+const TOKEN_KEY = "bn-token";
+export function getToken() { try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; } }
+export function setToken(t) {
+  try { t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ }
+}
+
 export class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
 async function request(method, url, body, headers = {}) {
   const opts = { method, headers: { ...headers }, credentials: "same-origin" };
+  // Fallback for places where the cookie is not sent (cross-site iframe in Home Assistant).
+  const token = getToken();
+  if (token && method !== "GET") opts.headers.Authorization = `Bearer ${token}`;
   if (body !== undefined && !(body instanceof Blob)) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -13,12 +22,12 @@ async function request(method, url, body, headers = {}) {
     opts.body = body;
   }
   const res = await fetch(url, opts);
-  if (res.status === 401) {
-    document.dispatchEvent(new CustomEvent("auth-required"));
-  }
   if (!res.ok) {
-    let msg = `${res.status}`;
-    try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
+    let msg = `${res.status}`, view = false;
+    try { const j = await res.json(); msg = j.error || msg; view = !!j.view_required; } catch { /* not JSON */ }
+    if (res.status === 401 && url !== "/api/login") {
+      document.dispatchEvent(new CustomEvent("auth-required", { detail: { view } }));
+    }
     throw new ApiError(msg, res.status);
   }
   if (res.status === 204) return null;
@@ -45,6 +54,14 @@ export const api = {
   put: async (path, body, etag) => {
     const r = await request("PUT", `/api/${path}`, body, etag ? { "If-Match": etag } : {});
     return { data: r.data, etag: r.res.headers.get("ETag") };
+  },
+  login: async (password) => {
+    const r = await request("POST", "/api/login", { password });
+    setToken(r.data.token || null);
+    return r.data;
+  },
+  logout: async () => {
+    try { await request("POST", "/api/logout", {}); } finally { setToken(null); }
   },
   post: async (path, body) => (await request("POST", `/api/${path}`, body ?? {}))?.data,
   upload: async (path, file) => (await request("POST", `/api/${path}`, file, { "Content-Type": "application/octet-stream" })).data,

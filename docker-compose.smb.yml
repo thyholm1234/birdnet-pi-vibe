@@ -1,0 +1,25 @@
+# Clips and spectrograms on a network drive (SMB/CIFS). The database stays on this machine:
+# SQLite over a network share is unreliable. Activated by COMPOSE_FILE in .env (install.sh does it).
+#
+#   CLIPS_SMB_SHARE=//nas/birdnet   CLIPS_SMB_ADDR=nas   CLIPS_SMB_USER=…   CLIPS_SMB_PASSWORD=…
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.smb.yml
+services:
+  analyzer:
+    environment:
+      CLIPS_KIND: smb
+    volumes:
+      - birdnet-clips:/data/clips
+  api:
+    environment:
+      CLIPS_KIND: smb
+    volumes:
+      - birdnet-clips:/data/clips
+
+volumes:
+  birdnet-clips:
+    driver: local
+    driver_opts:
+      type: cifs
+      device: ${CLIPS_SMB_SHARE:?set CLIPS_SMB_SHARE in .env}
+      # No commas in the password (they separate mount options).
+      o: "addr=${CLIPS_SMB_ADDR:?set CLIPS_SMB_ADDR in .env},username=${CLIPS_SMB_USER:-guest},password=${CLIPS_SMB_PASSWORD:-},vers=${CLIPS_SMB_VERS:-3.0},uid=0,gid=0,file_mode=0664,dir_mode=0775,iocharset=utf8${CLIPS_SMB_EXTRA:-}"

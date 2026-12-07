@@ -1,2 +1,3 @@
 numpy>=1.26,<3
 ai-edge-litert>=1.2
+apprise>=1.9

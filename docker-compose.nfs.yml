@@ -1,0 +1,25 @@
+# Clips and spectrograms on an NFS share (for example a Fedora server). The database stays on this
+# machine: SQLite over a network share is unreliable. Activated by COMPOSE_FILE in .env.
+#
+#   CLIPS_NFS_SERVER=192.168.1.20   CLIPS_NFS_PATH=/srv/birdnet
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.nfs.yml
+services:
+  analyzer:
+    environment:
+      CLIPS_KIND: nfs
+    volumes:
+      - birdnet-clips:/data/clips
+  api:
+    environment:
+      CLIPS_KIND: nfs
+    volumes:
+      - birdnet-clips:/data/clips
+
+volumes:
+  birdnet-clips:
+    driver: local
+    driver_opts:
+      type: nfs
+      device: ":${CLIPS_NFS_PATH:?set CLIPS_NFS_PATH in .env}"
+      # soft + short timeouts: if the server disappears, writes fail instead of hanging (clips are then spooled locally).
+      o: "addr=${CLIPS_NFS_SERVER:?set CLIPS_NFS_SERVER in .env},nfsvers=4,rw,soft,timeo=50,retrans=2"

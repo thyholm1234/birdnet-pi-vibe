@@ -2,7 +2,7 @@
 import { api } from "./api.js";
 import { html, render, $ } from "./util.js";
 import { state } from "./state.js";
-import { toast, requireLogin } from "./ui.js";
+import { toast, withAuth } from "./ui.js";
 
 const dlg = $("#setup-dialog");
 
@@ -82,11 +82,10 @@ export async function openSetup(force = false) {
     e.preventDefault();
     collect();
     if (step < steps.length - 1) { step++; draw(); return; }
-    if (!(await requireLogin())) return;
     const patch = { site_name: data.site_name, setup_done: true };
     if (data.latitude !== "" && data.longitude !== "") { patch.latitude = Number(data.latitude); patch.longitude = Number(data.longitude); }
     try {
-      await api.put("settings", patch);
+      if ((await withAuth(() => api.put("settings", patch))) === undefined) return;
       Object.assign(state.config, patch);
       document.dispatchEvent(new CustomEvent("config-changed"));
       dlg.close();

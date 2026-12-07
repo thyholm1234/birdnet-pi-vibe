@@ -32,7 +32,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "2026.12"
+var version = "2026.12.1"
 
 func sortSlice[T any](s []T, less func(a, b T) bool) {
 	slices.SortFunc(s, func(a, b T) int {
@@ -70,22 +70,27 @@ func main() {
 	}
 	a := &App{
 		db: db, dataDir: dataDir,
-		webDir:    envOr("WEB_DIR", "/srv/web"),
-		legacyDir: envOr("LEGACY_DIR", "/import"),
-		settings:  settings,
-		hub:       newHub(),
-		ha:        newHomeAssistant(db, os.Getenv("PUBLIC_URL")),
-		auth:      newAuth(os.Getenv("ADMIN_PASSWORD"), dataDir),
-		kick:      make(chan struct{}, 1),
-		mtxAPI:    envOr("MTX_API", "http://mediamtx:9997"),
-		started:   time.Now(),
-		usage:     &usageCache{dir: filepath.Join(dataDir, "clips")},
+		webDir:        envOr("WEB_DIR", "/srv/web"),
+		legacyDir:     envOr("LEGACY_DIR", "/import"),
+		settings:      settings,
+		hub:           newHub(),
+		ha:            newHomeAssistant(db, os.Getenv("PUBLIC_URL")),
+		auth:          newAuth(os.Getenv("ADMIN_PASSWORD"), dataDir),
+		kick:          make(chan struct{}, 1),
+		mtxAPI:        envOr("MTX_API", "http://mediamtx:9997"),
+		started:       time.Now(),
+		usage:         &usageCache{dir: filepath.Join(dataDir, "clips")},
+		storage:       newStorage(dataDir),
+		internalToken: loadInternalToken(dataDir),
 	}
+	a.auth.settings = settings
 	a.importer = &Importer{db: db, dataDir: dataDir, legacyDir: a.legacyDir, settings: settings}
 	a.hub.onDet = append(a.hub.onDet, a.ha.OnDetection)
 	cur, _ := settings.Get()
+	setLogLevel(cur)
 	a.ha.Apply(cur)
 	settings.OnChange(a.ha.Apply)
+	settings.OnChange(setLogLevel)
 	go watchDetections(db, a.hub, a.kick)
 	go a.housekeeping()
 
@@ -105,9 +110,16 @@ func main() {
 type Auth struct {
 	password string
 	key      []byte
+	limiter  loginLimiter
+	viewer   string // VIEWER_PASSWORD from the environment (optional)
+	settings *SettingsStore
 }
 
 func newAuth(password, dataDir string) *Auth {
+	return newAuthWith(password, os.Getenv("VIEWER_PASSWORD"), dataDir)
+}
+
+func newAuthWith(password, viewer, dataDir string) *Auth {
 	keyPath := filepath.Join(dataDir, ".session-key")
 	key, err := os.ReadFile(keyPath)
 	if err != nil || len(key) < 32 {
@@ -115,45 +127,191 @@ func newAuth(password, dataDir string) *Auth {
 		rand.Read(key)
 		os.WriteFile(keyPath, key, 0o600)
 	}
-	return &Auth{password: password, key: key}
+	return &Auth{password: password, viewer: viewer, key: key}
 }
 
 func (au *Auth) enabled() bool { return au.password != "" }
 
-func (au *Auth) sign(exp int64) string {
+// A session token is "<expiry>.<role>.<hmac>"; the role is "admin" or "viewer".
+func (au *Auth) sign(exp int64, role string) string {
 	m := hmac.New(sha256.New, au.key)
-	m.Write([]byte(strconv.FormatInt(exp, 10)))
-	return strconv.FormatInt(exp, 10) + "." + hex.EncodeToString(m.Sum(nil))
+	m.Write([]byte(strconv.FormatInt(exp, 10) + "." + role))
+	return strconv.FormatInt(exp, 10) + "." + role + "." + hex.EncodeToString(m.Sum(nil))
 }
 
-func (au *Auth) ok(r *http.Request) bool {
-	if !au.enabled() {
-		return true
+// token extracts the session token from the cookie or an "Authorization: Bearer" header.
+// The header is the fallback for places where the cookie is not sent (a cross-site iframe).
+func (au *Auth) token(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimSpace(h[len("Bearer "):])
 	}
-	c, err := r.Cookie("bn_session")
-	if err != nil {
-		return false
+	if c, err := r.Cookie("bn_session"); err == nil {
+		return c.Value
 	}
-	expStr, _, found := strings.Cut(c.Value, ".")
-	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if !found || err != nil || exp < time.Now().Unix() {
-		return false
-	}
-	return hmac.Equal([]byte(c.Value), []byte(au.sign(exp)))
+	return ""
 }
+
+// role returns "admin", "viewer" or "" (not logged in). Without ADMIN_PASSWORD everyone is admin.
+func (au *Auth) role(r *http.Request) string {
+	if !au.enabled() {
+		return "admin"
+	}
+	tok := au.token(r)
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	exp, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || exp < time.Now().Unix() || (parts[1] != "admin" && parts[1] != "viewer") {
+		return ""
+	}
+	if !hmac.Equal([]byte(tok), []byte(au.sign(exp, parts[1]))) {
+		return ""
+	}
+	return parts[1]
+}
+
+// ok: may this request change things (admin)?
+func (au *Auth) ok(r *http.Request) bool { return au.role(r) == "admin" }
 
 func (au *Auth) require(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !au.ok(r) {
+		switch au.role(r) {
+		case "admin":
+			h(w, r)
+		case "viewer":
+			fail(w, http.StatusForbidden, "kun administratoren kan ændre noget")
+		default:
 			fail(w, http.StatusUnauthorized, "log ind for at ændre noget")
-			return
 		}
-		h(w, r)
 	}
 }
 
+func (au *Auth) access() string {
+	if au.settings == nil || !au.enabled() {
+		return "open"
+	}
+	s, _ := au.settings.Get()
+	if s.Access == "viewer" || s.Access == "private" {
+		return s.Access
+	}
+	return "open"
+}
+
 func (au *Auth) handleStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]bool{"required": au.enabled(), "logged_in": au.ok(r)})
+	role := au.role(r)
+	writeJSON(w, 200, map[string]any{"required": au.enabled(), "view_required": au.access() != "open",
+		"logged_in": au.enabled() && role != "", "role": role})
+}
+
+// Only proxies listed in TRUSTED_PROXIES (CIDRs) are believed about X-Forwarded-* headers.
+var trustedNets = parseCIDRs(os.Getenv("TRUSTED_PROXIES"))
+
+func parseCIDRs(list string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if !strings.Contains(c, "/") {
+			if strings.Contains(c, ":") {
+				c += "/128"
+			} else {
+				c += "/32"
+			}
+		}
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func trustedProxy(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	for _, n := range trustedNets {
+		if ip != nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || (trustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+}
+
+// setSessionCookie sets (value != "") or deletes the cookie with identical attributes, so
+// deleting always works. Over HTTPS the cookie is SameSite=None; Secure; Partitioned so it
+// also survives inside a Home Assistant iframe; over plain HTTP browsers reject that, so Lax.
+func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, exp int64) {
+	c := http.Cookie{Name: "bn_session", Value: value, Path: "/", HttpOnly: true}
+	if isHTTPS(r) {
+		c.SameSite, c.Secure, c.Partitioned = http.SameSiteNoneMode, true, true
+	} else {
+		c.SameSite = http.SameSiteLaxMode
+	}
+	if value == "" {
+		c.MaxAge = -1
+	} else {
+		c.Expires = time.Unix(exp, 0)
+	}
+	http.SetCookie(w, &c)
+}
+
+// loginLimiter: at most 10 failed attempts per IP per 10 minutes.
+type loginLimiter struct {
+	mu   sync.Mutex
+	fail map[string][]time.Time
+}
+
+const (
+	loginMax    = 10
+	loginWindow = 10 * time.Minute
+)
+
+func clientIP(r *http.Request) string {
+	if h := r.Header.Get("X-Forwarded-For"); h != "" && trustedProxy(r) {
+		first, _, _ := strings.Cut(h, ",")
+		return strings.TrimSpace(first)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (l *loginLimiter) recent(ip string) []time.Time {
+	cut := time.Now().Add(-loginWindow)
+	list := l.fail[ip][:0]
+	for _, t := range l.fail[ip] {
+		if t.After(cut) {
+			list = append(list, t)
+		}
+	}
+	if len(list) == 0 {
+		delete(l.fail, ip)
+	} else {
+		l.fail[ip] = list
+	}
+	return list
+}
+
+func (l *loginLimiter) blocked(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.recent(ip)) >= loginMax
+}
+
+func (l *loginLimiter) record(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fail == nil {
+		l.fail = map[string][]time.Time{}
+	}
+	l.fail[ip] = append(l.recent(ip), time.Now())
 }
 
 func (au *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -162,22 +320,37 @@ func (au *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	if !au.enabled() {
-		writeJSON(w, 200, map[string]bool{"logged_in": true})
+		writeJSON(w, 200, map[string]any{"logged_in": true, "role": "admin"})
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(au.password)) != 1 {
+	ip := clientIP(r)
+	if au.limiter.blocked(ip) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindow.Seconds())))
+		fail(w, http.StatusTooManyRequests, "For mange forsøg. Vent et par minutter og prøv igen.")
+		return
+	}
+	role := ""
+	switch {
+	case subtle.ConstantTimeCompare([]byte(body.Password), []byte(au.password)) == 1:
+		role = "admin"
+	case au.viewerMatches(body.Password):
+		role = "viewer"
+	}
+	if role == "" {
+		au.limiter.record(ip)
+		infof("failed login from %s", ip)
 		time.Sleep(700 * time.Millisecond)
 		fail(w, http.StatusUnauthorized, "forkert adgangskode")
 		return
 	}
 	exp := time.Now().Add(90 * 24 * time.Hour).Unix()
-	http.SetCookie(w, &http.Cookie{Name: "bn_session", Value: au.sign(exp), Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil, Expires: time.Unix(exp, 0)})
-	writeJSON(w, 200, map[string]bool{"logged_in": true})
+	tok := au.sign(exp, role)
+	setSessionCookie(w, r, tok, exp)
+	writeJSON(w, 200, map[string]any{"logged_in": true, "token": tok, "role": role})
 }
 
 func (au *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: "bn_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	setSessionCookie(w, r, "", 0)
 	writeJSON(w, 200, map[string]bool{"logged_in": false})
 }
 
@@ -192,9 +365,13 @@ func immutable(h http.Handler) http.Handler {
 
 // mediaHandler serves our clips and, read-only, recordings from the old BirdNET-Pi.
 func (a *App) mediaHandler() http.Handler {
-	clips := immutable(http.StripPrefix("/media/clips/", http.FileServer(noDirs{http.Dir(filepath.Join(a.dataDir, "clips"))})))
+	// Clips still waiting in the local spool (the network share was away) are served from there.
+	clips := immutable(http.StripPrefix("/media/clips/", http.FileServer(noDirs{unionFS{
+		http.Dir(filepath.Join(a.dataDir, "clips")), http.Dir(filepath.Join(a.dataDir, "spool", "clips"))}})))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/media/clips/backup"):
+			http.NotFound(w, r) // database backups are never served
 		case strings.HasPrefix(r.URL.Path, "/media/clips/"):
 			clips.ServeHTTP(w, r)
 		case strings.HasPrefix(r.URL.Path, "/media/legacy/"):
@@ -378,9 +555,12 @@ func securityHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hd := w.Header()
 		hd.Set("X-Content-Type-Options", "nosniff")
+		if isHTTPS(r) {
+			hd.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		hd.Set("Referrer-Policy", "same-origin")
 		// Home Assistant may show the app in a dashboard iframe, so framing is allowed.
-		hd.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob: https://upload.wikimedia.org; "+
+		hd.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob: https://upload.wikimedia.org https://live.staticflickr.com; "+
 			"connect-src 'self' https://*.wikipedia.org; media-src 'self' blob:; style-src 'self'; script-src 'self'; "+
 			"worker-src 'self'; object-src 'none'; base-uri 'self'")
 		h.ServeHTTP(w, r)
@@ -420,22 +600,30 @@ type usageCache struct {
 	mu    sync.Mutex
 	bytes int64
 	at    time.Time
+	busy  bool
 }
 
+// get returns the last measured size at once and refreshes it in the background (at most every
+// 10 minutes): walking a network share on every request would make the app slow.
 func (u *usageCache) get() int64 {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if time.Since(u.at) > 10*time.Minute {
-		var total int64
-		filepath.WalkDir(u.dir, func(_ string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				if info, err := d.Info(); err == nil {
-					total += info.Size()
+	if !u.busy && time.Since(u.at) > 10*time.Minute {
+		u.busy = true
+		go func() {
+			var total int64
+			filepath.WalkDir(u.dir, func(_ string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					if info, err := d.Info(); err == nil {
+						total += info.Size()
+					}
 				}
-			}
-			return nil
-		})
-		u.bytes, u.at = total, time.Now()
+				return nil
+			})
+			u.mu.Lock()
+			u.bytes, u.at, u.busy = total, time.Now(), false
+			u.mu.Unlock()
+		}()
 	}
 	return u.bytes
 }
@@ -454,6 +642,11 @@ func (a *App) housekeeping() {
 	for {
 		time.Sleep(time.Minute)
 		s, _ := a.settings.Get()
+		a.nightlyBackup(s)
+		// An unreachable network share looks empty: never clean up (or measure) while it is away.
+		if !a.storage.ok() {
+			continue
+		}
 		protect := `id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY sci_name ORDER BY confidence DESC) rn
 			FROM detections WHERE file IS NOT NULL) WHERE rn <= ?)`
 		if s.RetentionDays > 0 {
@@ -461,7 +654,8 @@ func (a *App) housekeeping() {
 			a.purge(`SELECT id, file, spectrogram FROM detections WHERE file LIKE 'clips/%' AND ts < ? AND `+protect+` LIMIT 500`,
 				cutoff, s.KeepBest)
 		}
-		for i := 0; i < 20 && s.MinFreeGB > 0 && freeGB(a.dataDir) < s.MinFreeGB; i++ {
+		// "keep" means: never delete recordings to make room (the analyzer stops saving audio instead).
+		for i := 0; i < 20 && s.FullDisk == "purge" && s.MinFreeGB > 0 && freeGB(a.storage.dir) < s.MinFreeGB; i++ {
 			if a.purge(`SELECT id, file, spectrogram FROM detections WHERE file LIKE 'clips/%' AND `+protect+` ORDER BY ts LIMIT 200`, s.KeepBest) == 0 {
 				break
 			}
@@ -492,12 +686,13 @@ func (a *App) purge(q string, args ...any) int {
 		for _, f := range []sql.NullString{it.file, it.spec} {
 			if f.Valid && strings.HasPrefix(f.String, "clips/") {
 				os.Remove(filepath.Join(a.dataDir, filepath.Clean(f.String)))
+				os.Remove(filepath.Join(a.dataDir, "spool", filepath.Clean(f.String)))
 			}
 		}
 		a.db.Exec(`UPDATE detections SET file = NULL, spectrogram = NULL WHERE id = ?`, it.id)
 	}
 	if len(items) > 0 {
-		log.Printf("housekeeping: removed %d old recordings", len(items))
+		infof("housekeeping: removed %d old recordings", len(items))
 	}
 	return len(items)
 }

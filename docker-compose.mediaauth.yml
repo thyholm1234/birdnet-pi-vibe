@@ -1,0 +1,28 @@
+# Password on the stream ports (RTSP 8554, HLS 8888, WebRTC 8889). Use it together with access=viewer/private
+# when the app is reachable from the internet. Streams then need the user name and password below, also in
+# VLC and Home Assistant: rtsp://MEDIA_USER:MEDIA_PASS@host:8554/<name>.
+#
+# .env:  MEDIA_USER=stream   MEDIA_PASS=<a long random text, letters and digits only>
+#        COMPOSE_FILE=docker-compose.yml:docker-compose.mediaauth.yml        (add other overrides with ":")
+services:
+  mediamtx:
+    environment:
+      MTX_AUTHINTERNALUSERS_0_USER: ${MEDIA_USER:?set MEDIA_USER in .env}
+      MTX_AUTHINTERNALUSERS_0_PASS: ${MEDIA_PASS:?set MEDIA_PASS in .env}
+      MTX_AUTHINTERNALUSERS_0_PERMISSIONS_0_ACTION: publish
+      MTX_AUTHINTERNALUSERS_0_PERMISSIONS_1_ACTION: read
+      MTX_AUTHINTERNALUSERS_0_PERMISSIONS_2_ACTION: playback
+      MTX_AUTHINTERNALUSERS_0_PERMISSIONS_3_ACTION: api
+  capture:
+    environment:
+      MTX_RTSP: rtsp://${MEDIA_USER}:${MEDIA_PASS}@mediamtx:8554
+  analyzer:
+    environment:
+      MTX_RTSP: rtsp://${MEDIA_USER}:${MEDIA_PASS}@mediamtx:8554
+      MEDIA_USER: ${MEDIA_USER}
+      MEDIA_PASS: ${MEDIA_PASS}
+  api:
+    environment:
+      MEDIA_USER: ${MEDIA_USER}
+      MEDIA_PASS: ${MEDIA_PASS}
+      MTX_API: http://${MEDIA_USER}:${MEDIA_PASS}@mediamtx:9997

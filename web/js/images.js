@@ -3,7 +3,7 @@
 import { html, initials, hue, esc } from "./util.js";
 import { state } from "./state.js";
 
-const KEY = "bn-photos-v1";
+const KEY = "bn-photos-v2";
 const memo = new Map(Object.entries(JSON.parse(localStorage.getItem(KEY) || "{}")));
 const inflight = new Map();
 let saveTimer;
@@ -14,30 +14,48 @@ function remember(sci, value) {
   saveTimer = setTimeout(() => localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(memo))), 500);
 }
 
+export const imageSource = () => state.config?.image_source || (state.config?.show_images ? "wikipedia" : "none");
+
+async function flickr(sci) {
+  // The API holds the key and answers with a picture address; nothing secret reaches the browser.
+  const res = await fetch(`/api/image/${encodeURIComponent(sci)}`);
+  if (!res.ok) return res.status === 404 ? null : undefined;
+  const j = await res.json();
+  return /^https:\/\/live\.staticflickr\.com\//.test(j.src) ? { src: j.src, page: j.page, credit: j.credit } : null;
+}
+
 export async function photo(sci) {
-  if (!state.config?.show_images || !navigator.onLine) return null;
-  if (memo.has(sci)) return memo.get(sci);
-  if (inflight.has(sci)) return inflight.get(sci);
+  const source = imageSource();
+  if (source === "none" || !navigator.onLine) return null;
+  const id = `${source}:${sci}`;
+  if (memo.has(id)) return memo.get(id);
+  if (inflight.has(id)) return inflight.get(id);
   const p = (async () => {
     try {
+      if (source === "flickr") {
+        const v = await flickr(sci);
+        if (v === undefined) return null; // service trouble: try again another time
+        remember(id, v);
+        return v;
+      }
       const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(sci.replace(/ /g, "_"))}`, {
         headers: { Accept: "application/json" },
       });
-      if (!res.ok) { remember(sci, null); return null; }
+      if (!res.ok) { remember(id, null); return null; }
       const j = await res.json();
       const src = j.thumbnail?.source;
       const value = src && /^https:\/\/upload\.wikimedia\.org\//.test(src)
         ? { src, page: j.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(sci)}` }
         : null;
-      remember(sci, value);
+      remember(id, value);
       return value;
     } catch {
       return null; // offline or blocked: try again another time
     } finally {
-      inflight.delete(sci);
+      inflight.delete(id);
     }
   })();
-  inflight.set(sci, p);
+  inflight.set(id, p);
   return p;
 }
 
@@ -69,8 +87,8 @@ export function hydratePhotos(root = document) {
     el.dataset.ready = "1";
     el.style.setProperty("--hue", el.dataset.hue);
     if (el.dataset.size) el.style.setProperty("--size", `${el.dataset.size}px`);
-    if (state.config?.show_images) io.observe(el);
+    if (imageSource() !== "none") io.observe(el);
   }
 }
 
-export const creditLink = (p) => (p ? `<a class="photo-credit" href="${esc(p.page)}" target="_blank" rel="noopener">Foto: Wikipedia</a>` : "");
+export const creditLink = (p) => (p ? `<a class="photo-credit" href="${esc(p.page)}" target="_blank" rel="noopener">${esc(p.credit || "Foto: Wikipedia")}</a>` : "");

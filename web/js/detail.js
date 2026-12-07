@@ -3,7 +3,8 @@ import { api } from "./api.js";
 import { html, render, $, pct, prettyDate, speciesHref, hydrateVars } from "./util.js";
 import { avatar, hydratePhotos } from "./images.js";
 import { play } from "./player.js";
-import { toast, requireLogin } from "./ui.js";
+import { specView, hydrateSpec } from "./specview.js";
+import { toast, withAuth, role } from "./ui.js";
 
 const dlg = $("#detail-dialog");
 
@@ -26,7 +27,7 @@ export async function openDetection(id) {
         </div>
       </div>
       ${d.audio ? html`
-        <div class="spec">${d.spectrogram ? html`<img src="${d.spectrogram}" alt="Spektrogram af optagelsen" decoding="async">` : html`<canvas aria-label="Spektrogram"></canvas>`}</div>` : html`<p class="notice">Optagelsen er ikke gemt (slettet for at spare plads, eller importeret uden lyd).</p>`}
+        <div data-spec-id="${d.id}">${specView({ src: d.spectrogram, audio: d.audio, duration: d.duration })}</div>` : html`<p class="notice">${d.private ? "Lyd ikke gemt (stemme i nærheden)." : "Optagelsen er ikke gemt (slettet for at spare plads, eller importeret uden lyd)."}</p>`}
       <dl class="kv">
         <dt>Tid</dt><dd>${prettyDate(d.date)} kl. ${d.time}</dd>
         <dt>Sikkerhed</dt><dd><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span></dd>
@@ -38,21 +39,20 @@ export async function openDetection(id) {
           <a class="btn" href="${d.audio}" download>Hent lyd</a>` : ""}
         <a class="btn" href="${speciesHref(d.sci)}" data-link data-close>Om arten</a>
         <a class="btn ghost" href="https://www.xeno-canto.org/explore?query=${encodeURIComponent(d.sci)}" target="_blank" rel="noopener">Sammenlign på xeno-canto</a>
-        <button class="btn ghost danger" data-act="delete">Slet</button>
+        ${role() === "viewer" ? "" : html`<button class="btn ghost danger" data-act="delete">Slet</button>`}
       </div>
     </div>`);
   hydratePhotos(dlg);
   hydrateVars(dlg);
-  const canvas = $("canvas", dlg);
-  if (canvas && d.audio) import("./spectrogram.js").then((m) => m.renderClip(d.audio, canvas)).catch(() => {});
+  hydrateSpec(dlg);
   dlg.onclick = async (e) => {
     if (e.target.closest("[data-close]")) { dlg.close(); return; }
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (act === "play") play(d);
     if (act === "delete") {
       if (!confirm(`Slet dette fund af ${d.com}? Optagelsen slettes også.`)) return;
-      if (!(await requireLogin())) return;
-      await api.del(`detections/${d.id}`);
+      try { if ((await withAuth(() => api.del(`detections/${d.id}`))) === undefined) return; }
+      catch (err) { toast(`Kunne ikke slette: ${err.message}`); return; }
       dlg.close();
       document.querySelectorAll(`[data-id="${d.id}"]`).forEach((n) => n.remove());
       toast(`${d.com} slettet`);
