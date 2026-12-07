@@ -60,7 +60,19 @@ minimalistiske spektrogrammer), **Lagring** (alder, plads, hvad der sker når di
 Hver underside gemmer for sig; Gem-knappen er slukket, til noget ændres, og siden advarer ved
 ugemte ændringer.
 
-Beskyt ændringer med `ADMIN_PASSWORD` i `.env`. Uden login er siderne skrivebeskyttede.
+## Konti og login
+
+`ADMIN_PASSWORD` i `.env` opretter første gang kontoen **admin** med den adgangskode. Derefter styres
+alt i appen under **Indstillinger → Brugere** og **Min konto**:
+
+- **Administrator** må alt. **Bruger** må se alt og slette fund, men ikke åbne indstillinger.
+- **Totrinsbekræftelse:** godkendelses-app (TOTP), passkeys (fingeraftryk, ansigt, PIN eller
+  sikkerhedsnøgle) og 10 genoprettelseskoder, der hver kan bruges én gang. Passkeys kræver HTTPS.
+  Man kan også logge ind med kun en passkey.
+- **Mistet adgang?** Sæt `ADMIN_RESET=1` ved siden af `ADMIN_PASSWORD` i `.env` og kør
+  `docker compose up -d`. Det sætter adminens adgangskode igen og fjerner dens totrinsbekræftelse.
+  Fjern `ADMIN_RESET` bagefter.
+- Skifter man adgangskode, ændrer rolle eller sletter en konto, bliver dens sessioner afsluttet.
 
 ## Notifikationer (Apprise)
 
@@ -120,8 +132,8 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.nfs.yml
 
 ## Åbn mod internettet
 
-1. Sæt `ADMIN_PASSWORD` (og gerne `VIEWER_PASSWORD` til gæster, der kun må se).
-2. Vælg **Indstillinger → App → Adgang**: «Kun med adgangskode» eller «Kun administratoren». Så er
+1. Sæt `ADMIN_PASSWORD` (opretter kontoen «admin»), og opret evt. flere konti under **Brugere**. `VIEWER_PASSWORD` giver stadig en gæstekode, der kun må se.
+2. Vælg **Indstillinger → App → Adgang**: «Kun med login (konto eller seerkode)» eller «Kun med login (kun konti)». Så er
    fund, optagelser, placering og live-lyd skjult for alle, der ikke er logget ind, og appen viser kun en
    login-skærm. Gæster kan ikke ændre noget (serveren svarer 403).
 3. Brug en omvendt proxy med HTTPS, fx Caddy:

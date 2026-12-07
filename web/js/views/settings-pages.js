@@ -6,6 +6,7 @@ import { toast, withAuth } from "../ui.js";
 import { state } from "../state.js";
 import { installButton } from "../install.js";
 import { FMT } from "./settings.js";
+import { mountAccount, mountUsers } from "./account.js";
 
 const LANGS = { da: "Dansk", en: "English", de: "Deutsch", sv: "Svenska", no: "Norsk", nl: "Nederlands", fr: "Français", es: "Español", it: "Italiano", fi: "Suomi", pl: "Polski", cs: "Čeština", sk: "Slovenčina", hu: "Magyar", pt: "Português", ro: "Română", ru: "Русский", uk: "Українська", sl: "Slovenščina", tr: "Türkçe", ja: "日本語", ko: "한국어", zh: "中文", th: "ไทย", ar: "العربية", af: "Afrikaans" };
 
@@ -120,7 +121,21 @@ function noiseGroup(key, label, g, def, help = "") {
 /* ------------------------------------------------------------------ pages -- */
 
 export const PAGES = {};
-export const ORDER = ["sted", "genkendelse", "arter", "lyd", "lagring", "notifikationer", "integrationer", "import", "app"];
+export const ORDER = ["sted", "genkendelse", "arter", "lyd", "lagring", "notifikationer", "integrationer", "import", "konto", "brugere", "app"];
+// Only meaningful once accounts exist (ADMIN_PASSWORD set).
+export const ACCOUNT_PAGES = ["konto", "brugere"];
+
+PAGES.konto = {
+  title: "Min konto", nav: "Min konto", form: false,
+  render: () => `<div id="account-box" class="stack"></div>`,
+  wire: (root) => { mountAccount($("#account-box", root)); },
+};
+
+PAGES.brugere = {
+  title: "Brugere", form: false,
+  render: () => `<div id="users-box" class="stack"></div>`,
+  wire: (root) => { mountUsers($("#users-box", root)); },
+};
 
 PAGES.sted = {
   title: "Sted", form: true,
@@ -647,7 +662,7 @@ PAGES.app = {
       <div data-show-if="freqshift.enabled=true">${range({ name: "freqshift.pitch_semitones", label: "Sænkning", value: s.freqshift.pitch_semitones, min: -12, max: 0, step: 1, fmt: "st", def: -5, help: "Kræver HTTPS eller localhost." })}</div>`)
     + (authOn ? section("Adgang", html`
       <label class="field"><span>Hvem kan se appen?</span>
-        <select name="access_level" data-local>${[["open", "Alle på netværket (standard)"], ["viewer", "Kun med adgangskode (seer eller administrator)"], ["private", "Kun administratoren"]].map(([v, l]) => html`<option value="${v}" ${s.access === v ? "selected" : ""}>${l}</option>`)}</select>
+        <select name="access_level" data-local>${[["open", "Alle på netværket (standard)"], ["viewer", "Kun med login (konto eller seerkode)"], ["private", "Kun med login (kun konti)"]].map(([v, l]) => html`<option value="${v}" ${s.access === v ? "selected" : ""}>${l}</option>`)}</select>
         <small>Gør appen sikker at åbne mod internettet. Fund, optagelser, placering og live-lyd er så kun for dem, der logger ind.</small></label>
       <label class="field"><span>Seerkode ${s.viewer_set ? html`<span class="muted">(er sat)</span>` : ""}</span>
         <input type="password" name="viewer_code" data-local autocomplete="new-password" placeholder="${s.viewer_set ? "Skriv en ny for at skifte" : "Mindst 6 tegn"}">
@@ -662,8 +677,8 @@ PAGES.app = {
       </div>
       <p class="muted">RTSP-, HLS- og WebRTC-portene (8554, 8888, 8889, 8189) går uden om denne adgang. Hold dem på dit lokale netværk og åbn kun port 443 mod internettet. Se README under «Åbn mod internettet».</p>`) : "")
     + section("Login og logning", html`
-      ${authOn ? html`<p>Ændringer er beskyttet med en adgangskode. Brug knappen øverst på siden til at logge ind og ud.</p>`
-        : html`<p class="notice">Ingen adgangskode er sat, så alle på netværket kan ændre indstillinger. Sæt <code>ADMIN_PASSWORD=din-kode</code> i <code>.env</code> og kør <code>docker compose up -d</code> igen.</p>`}
+      ${authOn ? html`<p>Appen bruger konti. Opret flere under «Brugere», og slå totrinsbekræftelse til under «Min konto». Mistet adgang? Sæt <code>ADMIN_RESET=1</code> sammen med <code>ADMIN_PASSWORD</code> i <code>.env</code>, og kør <code>docker compose up -d</code>. Det nulstiller administratorens adgangskode og totrinsbekræftelse. Fjern <code>ADMIN_RESET</code> bagefter.</p>`
+        : html`<p class="notice">Ingen adgangskode er sat, så alle på netværket kan ændre indstillinger. Sæt <code>ADMIN_PASSWORD=din-kode</code> i <code>.env</code> (opretter kontoen «admin») og kør <code>docker compose up -d</code> igen.</p>`}
       <label class="field"><span>Logniveau</span>
         <select name="log_level">${[["error", "Kun fejl"], ["info", "Normal"], ["debug", "Detaljeret"]].map(([v, l]) => html`<option value="${v}" ${s.log_level === v ? "selected" : ""}>${l}</option>`)}</select>
         <small>Gælder genkender og server (docker compose logs).</small></label>`)

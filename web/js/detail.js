@@ -51,7 +51,7 @@ export async function openDetection(id) {
     if (act === "play") play(d);
     if (act === "delete") {
       if (!confirm(`Slet dette fund af ${d.com}? Optagelsen slettes også.`)) return;
-      try { if ((await withAuth(() => api.del(`detections/${d.id}`))) === undefined) return; }
+      try { if ((await withAuth(() => api.del(`detections/${d.id}`), "user")) === undefined) return; }
       catch (err) { toast(`Kunne ikke slette: ${err.message}`); return; }
       dlg.close();
       document.querySelectorAll(`[data-id="${d.id}"]`).forEach((n) => n.remove());

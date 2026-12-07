@@ -2,6 +2,7 @@
 import { $, esc } from "./util.js";
 import { api } from "./api.js";
 import { state } from "./state.js";
+import { mountLogin } from "./login.js";
 
 const box = $("#toasts");
 
@@ -18,66 +19,51 @@ export function toast(message, { action, href, timeout = 5000 } = {}) {
 }
 
 const dlg = $("#login-dialog");
-const form = $("#login-form");
-const submitBtn = $(".primary", form);
 
 let pending = null; // one shared promise, so concurrent callers never open the dialog twice
 
-/** May this person change things? (No password set, or logged in as administrator.) */
+/** May this person change settings? (No accounts set up, or logged in as administrator.) */
 export const isLoggedIn = () => !state.config?.auth_required || state.config.role === "admin";
-export const canWrite = isLoggedIn;
+/** May this person change data such as deleting a detection? (Administrators and users.) */
+export const canWrite = () => !state.config?.auth_required || ["admin", "user"].includes(state.config.role);
+const allowed = (level) => (level === "user" ? canWrite() : isLoggedIn());
 export const role = () => (state.config?.auth_required ? state.config.role || "" : "admin");
 
-function setRole(r) {
-  if (state.config) { state.config.role = r; state.config.logged_in = !!r; }
+function setRole(r, username) {
+  if (state.config) { state.config.role = r; state.config.logged_in = !!r; state.config.username = r ? (username ?? state.config.username) : ""; }
   document.dispatchEvent(new CustomEvent("auth-changed", { detail: { loggedIn: r === "admin", role: r } }));
 }
-const setLoggedIn = (v) => setRole(v ? "admin" : (state.config?.role === "viewer" ? "viewer" : ""));
 
 /** Fetch the real login state from the server (never trust a cached value). */
 export async function refreshAuth() {
   try {
     const a = await api.get("auth");
     if (state.config) { state.config.auth_required = a.required; state.config.view_required = a.view_required; }
-    setRole(a.role || "");
+    setRole(a.role || "", a.username || "");
   } catch { /* offline: keep what we know */ }
   return isLoggedIn();
 }
 
-/** Resolves true when changes are allowed (no password set, or logged in now). */
-export function requireLogin() {
-  if (isLoggedIn()) return Promise.resolve(true);
+/** Resolves true when the change is allowed (level "admin" or "user"), opening the login if needed. */
+export function requireLogin(level = "admin") {
+  if (allowed(level)) return Promise.resolve(true);
   if (pending) return pending;
   pending = new Promise((resolve) => {
-    $(".error", form).textContent = "";
-    form.reset();
-    submitBtn.disabled = false;
-    submitBtn.textContent = "Log ind";
     let ok = false;
     const onClose = () => { pending = null; resolve(ok); };
     dlg.addEventListener("close", onClose, { once: true });
-    $("[data-close]", form).onclick = () => dlg.close();
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      submitBtn.disabled = true;
-      submitBtn.textContent = "Logger ind…";
-      $(".error", form).textContent = "";
-      try {
-        const r = await api.login(form.password.value);
-        // A viewer code opens the app, but changes still need the administrator code.
-        if (r.role !== "admin") { setRole(r.role); throw new Error("Det er seerkoden. Ændringer kræver administrator-adgangskoden."); }
-        ok = true;
-        setRole("admin");
+    $("[data-close]", dlg).onclick = () => dlg.close();
+    $("#login-title", dlg).textContent = "Log ind";
+    mountLogin($("#login-box", dlg), {
+      intro: level === "admin" ? "Indstillinger kræver en administrator." : "Log ind med din konto.",
+      onDone: (r) => {
+        setRole(r.role, r.username);
+        if (!allowed(level)) { toast("Den konto må ikke ændre indstillinger."); }
+        ok = allowed(level);
         dlg.close();
-      } catch (err) {
-        $(".error", form).textContent = err.message;
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Log ind";
-        form.password.select();
-      }
-    };
+      },
+    });
     if (!dlg.open) dlg.showModal();
-    form.password.focus();
   });
   return pending;
 }
@@ -86,14 +72,14 @@ export function requireLogin() {
  * Runs a write call. On 401 the login dialog opens and the call is retried once after a
  * successful login. Returns undefined when the person cancels the login.
  */
-export async function withAuth(fn) {
-  if (!(await requireLogin())) return undefined;
+export async function withAuth(fn, level = "admin") {
+  if (!(await requireLogin(level))) return undefined;
   try {
     return await fn();
   } catch (e) {
     if (e?.status !== 401 && e?.status !== 403) throw e;
     setRole(state.config?.role === "viewer" ? "viewer" : "");
-    if (!(await requireLogin())) return undefined;
+    if (!(await requireLogin(level))) return undefined;
     return await fn();
   }
 }
@@ -107,5 +93,5 @@ export async function logout() {
 }
 
 document.addEventListener("auth-required", () => {
-  if (state.config?.role === "admin") setRole("");
+  if (["admin", "user"].includes(state.config?.role)) setRole("");
 });

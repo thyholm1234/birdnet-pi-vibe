@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import { $, $$, esc } from "./util.js";
 import { state } from "./state.js";
 import { toast, logout, role } from "./ui.js";
+import { mountLogin } from "./login.js";
 
 const theme = localStorage.getItem("bn-theme");
 if (theme && theme !== "auto") document.documentElement.dataset.theme = theme;
@@ -143,27 +144,10 @@ function showLoginScreen() {
   lockedOut = true;
   document.body.classList.add("locked-out");
   const root = $("#view");
-  root.innerHTML = `<form class="login-screen card stack" id="screen-login">
+  root.innerHTML = `<div class="login-screen card stack">
     <h1>${esc(state.config?.site_name || "BirdNET")}</h1>
-    <p class="muted">Log ind for at se fuglene.</p>
-    <label class="field"><span>Adgangskode</span><input type="password" name="password" autocomplete="current-password" required autofocus></label>
-    <p class="error" role="alert"></p>
-    <button class="btn primary">Log ind</button></form>`;
-  const form = $("#screen-login");
-  form.password.focus();
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = $("button", form);
-    btn.disabled = true; btn.textContent = "Logger ind…";
-    try {
-      await api.login(form.password.value);
-      location.reload();
-    } catch (err) {
-      $(".error", form).textContent = err.message;
-      btn.disabled = false; btn.textContent = "Log ind";
-      form.password.select();
-    }
-  });
+    <p class="muted">Log ind for at se fuglene.</p><div id="screen-login"></div></div>`;
+  mountLogin($("#screen-login"), { onDone: () => location.reload() });
 }
 document.addEventListener("auth-required", (e) => { if (e.detail?.view && state.config?.view_required) showLoginScreen(); });
 
@@ -174,7 +158,8 @@ function paintUser() {
   const r = role();
   if (!state.config?.auth_required || !r) { box.hidden = true; return; }
   box.hidden = false;
-  $(".who", box).textContent = r === "admin" ? "Administrator" : "Gæst";
+  const label = { admin: "Administrator", user: "Bruger", viewer: "Gæst" }[r] || r;
+  $(".who", box).textContent = state.config.username ? `${state.config.username} · ${label}` : label;
 }
 
 /* ---------------------------------------------------------------- boot -- */

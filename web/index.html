@@ -77,13 +77,11 @@
   <dialog class="sheet" id="detail-dialog" closedby="any" aria-labelledby="detail-title"></dialog>
   <dialog class="sheet wizard" id="setup-dialog" aria-labelledby="setup-title"></dialog>
   <dialog class="sheet" id="login-dialog" closedby="any" aria-labelledby="login-title">
-    <form method="dialog" class="stack" id="login-form">
+    <div class="stack">
       <h2 id="login-title">Log ind</h2>
-      <p class="muted">Ændringer kræver administrator-adgangskoden.</p>
-      <label class="field"><span>Adgangskode</span><input type="password" name="password" autocomplete="current-password" required></label>
-      <p class="error" role="alert"></p>
-      <div class="row end"><button type="button" class="btn ghost" value="cancel" data-close>Annuller</button><button class="btn primary">Log ind</button></div>
-    </form>
+      <div id="login-box"></div>
+      <div class="row end"><button type="button" class="btn ghost" data-close>Annuller</button></div>
+    </div>
   </dialog>
 </body>
 </html>

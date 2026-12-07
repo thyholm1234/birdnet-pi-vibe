@@ -6,7 +6,8 @@ import { html, raw, render, $, $$, copyText } from "../util.js";
 import { toast, withAuth, refreshAuth, requireLogin, logout, isLoggedIn, role } from "../ui.js";
 import { installButton } from "../install.js";
 import { state } from "../state.js";
-import { PAGES, ORDER } from "./settings-pages.js";
+import { PAGES, ORDER, ACCOUNT_PAGES } from "./settings-pages.js";
+import { mountAccount } from "./account.js";
 
 export const title = "Indstillinger";
 
@@ -38,9 +39,36 @@ function mountViewer(root) {
   $("#admin-login", root).addEventListener("click", async () => { if (await requireLogin()) location.reload(); });
 }
 
+/** A user (not administrator) has no settings, only their own account and this device. */
+function mountUser(root) {
+  document.title = "Min konto";
+  render(root, html`<header class="page-head"><h1>Min konto</h1></header>
+    <div class="stack">
+      <div id="account-box" class="stack"></div>
+      <section class="card stack"><h2>Denne enhed</h2>
+        <div class="row" id="install-row"></div>
+        <div class="row between"><span><strong>Tema</strong></span>
+          <div class="seg" role="radiogroup" aria-label="Tema">
+            ${[["auto", "Automatisk"], ["light", "Lyst"], ["dark", "Mørkt"]].map(([v, l]) => html`<label><input type="radio" name="theme" value="${v}" ${(localStorage.getItem("bn-theme") || "auto") === v ? "checked" : ""}>${l}</label>`)}
+          </div></div></section>
+    </div>`);
+  mountAccount($("#account-box", root), { logoutButton: true });
+  const btn = installButton();
+  if (btn) $("#install-row", root).append(btn);
+  root.addEventListener("change", (e) => {
+    if (e.target.name === "theme") {
+      localStorage.setItem("bn-theme", e.target.value);
+      document.documentElement.dataset.theme = e.target.value === "auto" ? "" : e.target.value;
+    }
+  });
+}
+
 export async function mount(root, { params }) {
   if (role() === "viewer") return mountViewer(root);
-  const key = ORDER.includes(params.tab) ? params.tab : "sted";
+  if (role() === "user") return mountUser(root);
+  const authOn0 = !!state.config?.auth_required;
+  const pages = ORDER.filter((k) => authOn0 || !ACCOUNT_PAGES.includes(k));
+  const key = pages.includes(params.tab) ? params.tab : "sted";
   const page = PAGES[key];
   const [res] = await Promise.all([api.getWithEtag("settings"), refreshAuth()]);
   settings = res.data;
@@ -58,7 +86,7 @@ export async function mount(root, { params }) {
     ${authOn ? html`<div class="authbar" id="authbar" role="status"></div>` : ""}
     <div class="settings">
       <nav class="settings-nav" aria-label="Indstillinger">
-        ${ORDER.map((k) => html`<a href="${k === "sted" ? "/indstillinger" : `/indstillinger/${k}`}" data-link ${k === key ? 'aria-current="page"' : ""}>${PAGES[k].nav || PAGES[k].title}${k === key && page.form ? html`<i class="dirty-dot" id="dirty-dot" hidden title="Ikke gemt"></i>` : ""}</a>`)}
+        ${pages.map((k) => html`<a href="${k === "sted" ? "/indstillinger" : `/indstillinger/${k}`}" data-link ${k === key ? 'aria-current="page"' : ""}>${PAGES[k].nav || PAGES[k].title}${k === key && page.form ? html`<i class="dirty-dot" id="dirty-dot" hidden title="Ikke gemt"></i>` : ""}</a>`)}
       </nav>
       <div class="settings-body" id="settings-body"></div>
     </div>`);

@@ -70,7 +70,7 @@ func sha256Hex(s string) string {
 
 // guard keeps everything but the app shell behind the login when access is "viewer" or "private".
 func (a *App) guard(next http.Handler) http.Handler {
-	public := map[string]bool{"/healthz": true, "/api/auth": true, "/api/login": true, "/api/logout": true, "/api/config": true}
+	public := map[string]bool{"/healthz": true, "/api/auth": true, "/api/login": true, "/api/login/2fa": true, "/api/login/passkey/begin": true, "/api/login/passkey/finish": true, "/api/logout": true, "/api/config": true}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == "/api/internal/notify" {
@@ -88,7 +88,7 @@ func (a *App) guard(next http.Handler) http.Handler {
 			return
 		}
 		role := a.auth.role(r)
-		allowed := role == "admin" || (access == "viewer" && role == "viewer")
+		allowed := role == "admin" || role == "user" || (access == "viewer" && role == "viewer")
 		if !allowed && p == "/api/ha" && a.haTokenOK(r) {
 			allowed = true
 		}

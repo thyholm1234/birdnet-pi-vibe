@@ -145,7 +145,7 @@ export async function mount(root, { query }) {
     if (del) {
       const d = byId.get(Number(del.dataset.del));
       if (!confirm(`Slet dette fund af ${d.com}?`)) return;
-      try { if ((await withAuth(() => api.del(`detections/${d.id}`))) === undefined) return; }
+      try { if ((await withAuth(() => api.del(`detections/${d.id}`), "user")) === undefined) return; }
       catch (err) { toast(`Kunne ikke slette: ${err.message}`); return; }
       $$(`[data-id="${d.id}"]`, root).forEach((n) => n.remove());
       toast(`${d.com} slettet`);

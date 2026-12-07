@@ -8,10 +8,8 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"flag"
 	"io"
 	"io/fs"
@@ -27,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -75,7 +74,7 @@ func main() {
 		settings:      settings,
 		hub:           newHub(),
 		ha:            newHomeAssistant(db, os.Getenv("PUBLIC_URL")),
-		auth:          newAuth(os.Getenv("ADMIN_PASSWORD"), dataDir),
+		auth:          newAuth(os.Getenv("ADMIN_PASSWORD"), dataDir, db),
 		kick:          make(chan struct{}, 1),
 		mtxAPI:        envOr("MTX_API", "http://mediamtx:9997"),
 		started:       time.Now(),
@@ -106,20 +105,24 @@ func main() {
 
 // ---------------------------------------------------------------- auth --
 
-// Auth protects changes (settings, deletes, imports) when ADMIN_PASSWORD is set.
+// Auth: accounts (username + password, optional TOTP/passkeys), sessions and the login guard.
+// Without any account (no ADMIN_PASSWORD) the app is open and everyone is admin.
 type Auth struct {
-	password string
+	password string // ADMIN_PASSWORD: seeds the first admin account
 	key      []byte
 	limiter  loginLimiter
 	viewer   string // VIEWER_PASSWORD from the environment (optional)
 	settings *SettingsStore
+	db       *sql.DB
+	hasUsers atomic.Bool
+	chal     challenges
 }
 
-func newAuth(password, dataDir string) *Auth {
-	return newAuthWith(password, os.Getenv("VIEWER_PASSWORD"), dataDir)
+func newAuth(password, dataDir string, db *sql.DB) *Auth {
+	return newAuthWith(password, os.Getenv("VIEWER_PASSWORD"), dataDir, db)
 }
 
-func newAuthWith(password, viewer, dataDir string) *Auth {
+func newAuthWith(password, viewer, dataDir string, db *sql.DB) *Auth {
 	keyPath := filepath.Join(dataDir, ".session-key")
 	key, err := os.ReadFile(keyPath)
 	if err != nil || len(key) < 32 {
@@ -127,16 +130,31 @@ func newAuthWith(password, viewer, dataDir string) *Auth {
 		rand.Read(key)
 		os.WriteFile(keyPath, key, 0o600)
 	}
-	return &Auth{password: password, viewer: viewer, key: key}
+	au := &Auth{password: password, viewer: viewer, key: key, db: db}
+	au.seedAdmin()
+	return au
 }
 
-func (au *Auth) enabled() bool { return au.password != "" }
+func (au *Auth) enabled() bool { return au.hasUsers.Load() }
 
-// A session token is "<expiry>.<role>.<hmac>"; the role is "admin" or "viewer".
-func (au *Auth) sign(exp int64, role string) string {
+// signParts MACs the parts of a token or ticket: "<part>.<part>...<hmac>".
+func (au *Auth) signParts(parts ...string) string {
+	body := strings.Join(parts, ".")
 	m := hmac.New(sha256.New, au.key)
-	m.Write([]byte(strconv.FormatInt(exp, 10) + "." + role))
-	return strconv.FormatInt(exp, 10) + "." + role + "." + hex.EncodeToString(m.Sum(nil))
+	m.Write([]byte(body))
+	return body + "." + hex.EncodeToString(m.Sum(nil))
+}
+
+// checkParts verifies a signed string and returns its parts (without the MAC).
+func (au *Auth) checkParts(tok string) []string {
+	i := strings.LastIndex(tok, ".")
+	if i < 0 {
+		return nil
+	}
+	if !hmac.Equal([]byte(tok), []byte(au.signParts(strings.Split(tok[:i], ".")...))) {
+		return nil
+	}
+	return strings.Split(tok[:i], ".")
 }
 
 // token extracts the session token from the cookie or an "Authorization: Bearer" header.
@@ -151,38 +169,59 @@ func (au *Auth) token(r *http.Request) string {
 	return ""
 }
 
-// role returns "admin", "viewer" or "" (not logged in). Without ADMIN_PASSWORD everyone is admin.
-func (au *Auth) role(r *http.Request) string {
+// session returns who is logged in: the role ("admin", "user", the legacy "viewer", or "" when
+// not logged in) and the account. Without any account everyone is admin.
+func (au *Auth) session(r *http.Request) (string, *User) {
 	if !au.enabled() {
-		return "admin"
+		return "admin", nil
 	}
-	tok := au.token(r)
-	parts := strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return ""
+	parts := au.checkParts(au.token(r))
+	switch {
+	case len(parts) == 2 && parts[1] == "viewer": // viewer code: <exp>.viewer
+		if exp, err := strconv.ParseInt(parts[0], 10, 64); err == nil && exp > time.Now().Unix() {
+			return "viewer", nil
+		}
+	case len(parts) == 4 && parts[1] == "u": // <exp>.u.<uid>.<session version>
+		exp, err := strconv.ParseInt(parts[0], 10, 64)
+		uid, err2 := strconv.ParseInt(parts[2], 10, 64)
+		sv, err3 := strconv.ParseInt(parts[3], 10, 64)
+		if err != nil || err2 != nil || err3 != nil || exp < time.Now().Unix() {
+			return "", nil
+		}
+		// The role and the version come from the database: a demoted, deleted or password-changed
+		// account loses its sessions at once.
+		if u := au.userByID(uid); u != nil && u.SV == sv {
+			return u.Role, u
+		}
 	}
-	exp, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil || exp < time.Now().Unix() || (parts[1] != "admin" && parts[1] != "viewer") {
-		return ""
-	}
-	if !hmac.Equal([]byte(tok), []byte(au.sign(exp, parts[1]))) {
-		return ""
-	}
-	return parts[1]
+	return "", nil
 }
 
-// ok: may this request change things (admin)?
+func (au *Auth) role(r *http.Request) string { role, _ := au.session(r); return role }
+
+// ok: may this request change settings (admin)?
 func (au *Auth) ok(r *http.Request) bool { return au.role(r) == "admin" }
 
+// require: administrators only (settings, access, imports).
 func (au *Auth) require(h http.HandlerFunc) http.HandlerFunc {
+	return au.requireRoles("kun administratoren kan ændre indstillinger", h, "admin")
+}
+
+// requireUser: any account (administrators and users), for everything but settings.
+func (au *Auth) requireUser(h http.HandlerFunc) http.HandlerFunc {
+	return au.requireRoles("log ind med en konto for at ændre noget", h, "admin", "user")
+}
+
+func (au *Auth) requireRoles(denied string, h http.HandlerFunc, roles ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		switch au.role(r) {
-		case "admin":
+		role := au.role(r)
+		switch {
+		case slices.Contains(roles, role):
 			h(w, r)
-		case "viewer":
-			fail(w, http.StatusForbidden, "kun administratoren kan ændre noget")
-		default:
+		case role == "":
 			fail(w, http.StatusUnauthorized, "log ind for at ændre noget")
+		default:
+			fail(w, http.StatusForbidden, denied)
 		}
 	}
 }
@@ -199,9 +238,13 @@ func (au *Auth) access() string {
 }
 
 func (au *Auth) handleStatus(w http.ResponseWriter, r *http.Request) {
-	role := au.role(r)
-	writeJSON(w, 200, map[string]any{"required": au.enabled(), "view_required": au.access() != "open",
-		"logged_in": au.enabled() && role != "", "role": role})
+	role, u := au.session(r)
+	out := map[string]any{"required": au.enabled(), "view_required": au.access() != "open",
+		"logged_in": au.enabled() && role != "", "role": role}
+	if u != nil {
+		out["username"] = u.Username
+	}
+	writeJSON(w, 200, out)
 }
 
 // Only proxies listed in TRUSTED_PROXIES (CIDRs) are believed about X-Forwarded-* headers.
@@ -312,41 +355,6 @@ func (l *loginLimiter) record(ip string) {
 		l.fail = map[string][]time.Time{}
 	}
 	l.fail[ip] = append(l.recent(ip), time.Now())
-}
-
-func (au *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Password string `json:"password"`
-	}
-	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
-	if !au.enabled() {
-		writeJSON(w, 200, map[string]any{"logged_in": true, "role": "admin"})
-		return
-	}
-	ip := clientIP(r)
-	if au.limiter.blocked(ip) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindow.Seconds())))
-		fail(w, http.StatusTooManyRequests, "For mange forsøg. Vent et par minutter og prøv igen.")
-		return
-	}
-	role := ""
-	switch {
-	case subtle.ConstantTimeCompare([]byte(body.Password), []byte(au.password)) == 1:
-		role = "admin"
-	case au.viewerMatches(body.Password):
-		role = "viewer"
-	}
-	if role == "" {
-		au.limiter.record(ip)
-		infof("failed login from %s", ip)
-		time.Sleep(700 * time.Millisecond)
-		fail(w, http.StatusUnauthorized, "forkert adgangskode")
-		return
-	}
-	exp := time.Now().Add(90 * 24 * time.Hour).Unix()
-	tok := au.sign(exp, role)
-	setSessionCookie(w, r, tok, exp)
-	writeJSON(w, 200, map[string]any{"logged_in": true, "token": tok, "role": role})
 }
 
 func (au *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {

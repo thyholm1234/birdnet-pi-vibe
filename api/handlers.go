@@ -76,7 +76,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/summary", a.handleSummary)
 	mux.HandleFunc("GET /api/detections", a.handleDetections)
 	mux.HandleFunc("GET /api/detections/{id}", a.handleDetection)
-	mux.HandleFunc("DELETE /api/detections/{id}", a.auth.require(a.handleDeleteDetection))
+	mux.HandleFunc("DELETE /api/detections/{id}", a.auth.requireUser(a.handleDeleteDetection))
 	mux.HandleFunc("GET /api/days", a.handleDays)
 	mux.HandleFunc("GET /api/species", a.handleSpecies)
 	mux.HandleFunc("GET /api/species/{sci}", a.handleSpeciesDetail)
@@ -101,6 +101,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/internal/notify", a.handleNotify)
 	mux.HandleFunc("GET /api/auth", a.auth.handleStatus)
 	mux.HandleFunc("POST /api/login", a.auth.handleLogin)
+	a.auth.routes(mux)
 	mux.HandleFunc("POST /api/logout", a.auth.handleLogout)
 	mux.Handle("GET /media/", a.mediaHandler())
 	mux.Handle("/live/", a.liveProxy())
@@ -129,8 +130,12 @@ func (a *App) handleNotify(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.settings.Get()
-	role := a.auth.role(r)
-	if a.auth.access() != "open" && role != "admin" && !(a.auth.access() == "viewer" && role == "viewer") {
+	role, account := a.auth.session(r)
+	username := ""
+	if account != nil {
+		username = account.Username
+	}
+	if a.auth.access() != "open" && role != "admin" && role != "user" && !(a.auth.access() == "viewer" && role == "viewer") {
 		// Not logged in: just enough to show the login screen (no coordinates, no names of places).
 		writeJSON(w, 200, map[string]any{"auth_required": true, "view_required": true, "logged_in": false, "role": "",
 			"site_name": s.SiteName, "version": version})
@@ -150,6 +155,7 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"auth_required":        a.auth.enabled(),
 		"logged_in":            a.auth.enabled() && role != "",
 		"role":                 role,
+		"username":             username,
 		"view_required":        a.auth.access() != "open",
 		"rtsp_port":            envOr("RTSP_PORT", "8554"),
 		"hls_port":             envOr("HLS_PORT", "8888"),
@@ -629,7 +635,7 @@ func (a *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	if a.auth.role(r) == "viewer" {
+	if a.auth.role(r) != "admin" {
 		fail(w, http.StatusForbidden, "indstillinger er kun for administratoren")
 		return
 	}
