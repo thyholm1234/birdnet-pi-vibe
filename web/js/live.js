@@ -109,8 +109,11 @@ export class LiveAudio {
 
   #toSpeakers() {
     if (!this.src) return;
-    try { this.src.disconnect(this.gain); } catch { /* not connected */ }
-    try { this.src.disconnect(this.shifter); } catch { /* not connected */ }
+    // Never call disconnect(undefined): Firefox treats it as disconnect() and drops the analyser too.
+    for (const node of [this.gain, this.shifter]) {
+      if (!node) continue;
+      try { this.src.disconnect(node); } catch { /* not connected */ }
+    }
     if (this.shifter) this.src.connect(this.shifter);
     else this.src.connect(this.gain);
   }
