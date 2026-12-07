@@ -88,7 +88,16 @@ export class LiveAudio {
       // server (e.g. behind a router or reverse proxy): HLS via Media Source Extensions.
       const { default: Hls } = await import("./vendor/hls.light.min.mjs");
       if (!Hls.isSupported()) throw new Error("Denne browser kan ikke afspille live-lyd uden WebRTC.");
-      this.hls = new Hls({ enableWorker: false, lowLatencyMode: true, liveSyncDurationCount: 2 });
+      this.hls = new Hls({
+        enableWorker: false,
+        // Whole ~1 s segments and a few seconds of buffer: steady sound through a proxy/CDN
+        // matters more than sub-second delay for listening along.
+        lowLatencyMode: false,
+        liveSyncDurationCount: 4,
+        liveMaxLatencyDurationCount: 10,
+        maxLiveSyncPlaybackRate: 1,
+        backBufferLength: 10,
+      });
       this.hls.loadSource(url);
       this.hls.attachMedia(el);
       await new Promise((resolve, reject) => {
