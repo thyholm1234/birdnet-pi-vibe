@@ -23,7 +23,6 @@ export const COLORMAP = (() => {
 
 export const LIVE_WINDOWS = [10, 20, 30, 60];
 export const GAIN_DEFAULT = { min: -100, max: -25 };
-const COLUMN_MS = 25;          // analysis rate: one spectrum snapshot every ~25 ms
 const BG = "#0c0617";
 
 /**
@@ -41,7 +40,6 @@ export class LiveSpectrogram {
     this.running = false;
     this.acc = 0;            // fractional pixels not yet drawn
     this.last = 0;           // time of the previous frame
-    this.lastSample = 0;
     this.ctx.fillStyle = BG;
     this.ctx.fillRect(0, 0, canvas.width, canvas.height);
     this.resize = new ResizeObserver(() => this.#fit());
@@ -102,13 +100,10 @@ export class LiveSpectrogram {
   #draw(now) {
     const { ctx, canvas, analyser } = this;
     if (!analyser) return;
-    // Sample the spectrum about every 25 ms and keep the loudest value per bin until the next column is drawn.
-    if (now - this.lastSample >= COLUMN_MS - 2) {
-      this.lastSample = now;
-      analyser.getByteFrequencyData(this.bins);
-      const { bins, peak } = this;
-      for (let i = 0; i < this.topBin; i++) if (bins[i] > peak[i]) peak[i] = bins[i];
-    }
+    // Sample the spectrum on every frame and keep the loudest value per bin until the next column
+    // is drawn. (Sampling less often than drawing leaves some columns without data: black stripes.)
+    analyser.getByteFrequencyData(this.bins);
+    for (let i = 0; i < this.topBin; i++) if (this.bins[i] > this.peak[i]) this.peak[i] = this.bins[i];
     const dt = this.last ? now - this.last : 0;
     this.last = now;
     if (dt > 1000) { this.acc = 0; this.peak.fill(0); return; }  // tab was hidden: skip, don't draw hundreds of columns
