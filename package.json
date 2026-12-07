@@ -1,6 +1,6 @@
 {
   "name": "birdnet-stream",
-  "version": "2026.12.0",
+  "version": "2026.12.1",
   "private": true,
   "description": "A modern, low-resource rebuild of BirdNET-Pi: shared audio streams, live spectrograms, PWA and Home Assistant.",
   "type": "module",

@@ -85,6 +85,9 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/settings", a.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", a.auth.require(a.handlePutSettings))
 	mux.HandleFunc("POST /api/mqtt/test", a.auth.require(a.handleMQTTTest))
+	mux.HandleFunc("POST /api/notifications/test", a.auth.require(a.handleNotifyTest))
+	mux.HandleFunc("GET /api/species-filter", a.handleSpeciesFilter)
+	mux.HandleFunc("GET /api/image/{sci}", a.handleImage)
 	mux.HandleFunc("GET /api/import", a.handleImportStatus)
 	mux.HandleFunc("POST /api/import/upload", a.auth.require(a.handleImportUpload))
 	mux.HandleFunc("POST /api/import/preview", a.auth.require(a.handleImportPreview))
@@ -113,18 +116,22 @@ func (a *App) handleNotify(w http.ResponseWriter, _ *http.Request) {
 func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 	s, _ := a.settings.Get()
 	writeJSON(w, 200, map[string]any{
-		"site_name":     s.SiteName,
-		"latitude":      s.Latitude,
-		"longitude":     s.Longitude,
-		"language":      s.Language,
-		"show_images":   s.ShowImages,
-		"setup_done":    s.SetupDone,
-		"auth_required": a.auth.enabled(),
-		"logged_in":     a.auth.ok(r),
-		"rtsp_port":     envOr("RTSP_PORT", "8554"),
-		"hls_port":      envOr("HLS_PORT", "8888"),
-		"version":       version,
-		"timezone":      time.Local.String(),
+		"site_name":            s.SiteName,
+		"latitude":             s.Latitude,
+		"longitude":            s.Longitude,
+		"language":             s.Language,
+		"show_images":          s.ShowImages,
+		"image_source":         s.ImageSource,
+		"freqshift":            s.FreqShift,
+		"minimal_spectrograms": s.MinimalSpectrograms,
+		"public_url":           s.PublicURL,
+		"setup_done":           s.SetupDone,
+		"auth_required":        a.auth.enabled(),
+		"logged_in":            a.auth.ok(r),
+		"rtsp_port":            envOr("RTSP_PORT", "8554"),
+		"hls_port":             envOr("HLS_PORT", "8888"),
+		"version":              version,
+		"timezone":             time.Local.String(),
 	})
 }
 
@@ -540,7 +547,12 @@ func (a *App) handleSystem(w http.ResponseWriter, r *http.Request) {
 	if a.db.QueryRow(`SELECT value FROM status WHERE key='birdweather'`).Scan(&bwRaw) == nil {
 		bw = json.RawMessage(bwRaw)
 	}
+	hub := a.hubOnline()
 	writeJSON(w, 200, map[string]any{
+		"model":          modelInfo(a.db),
+		"timezone":       time.Local.String(),
+		"server_time":    time.Now().Format(time.RFC3339),
+		"services":       a.serviceStates(hub),
 		"birdweather":    bw,
 		"version":        version,
 		"uptime":         int(time.Since(a.started).Seconds()),
@@ -706,6 +718,22 @@ func (a *App) handleHA(w http.ResponseWriter, r *http.Request) {
 		out["last"] = a.ha.payload(d[0])
 	}
 	writeJSON(w, 200, out)
+}
+
+// modelInfo describes the BirdNET model the analyzer runs (it reports it in its status).
+func modelInfo(db *sql.DB) map[string]string {
+	info := map[string]string{"name": "BirdNET GLOBAL 6K", "version": "V2.4", "variant": "FP16"}
+	if raw, _ := statusJSON(db, "analyzer"); raw != nil {
+		var a struct {
+			Model map[string]string `json:"model"`
+		}
+		if json.Unmarshal(raw, &a) == nil {
+			for k, v := range a.Model {
+				info[k] = v
+			}
+		}
+	}
+	return info
 }
 
 func envOr(k, def string) string {

@@ -15,10 +15,9 @@ export class LiveAudio {
     this.ctx ??= new AudioContext({ latencyHint: "playback" });
     if (this.ctx.state === "suspended") await this.ctx.resume();
     this.analyser = this.ctx.createAnalyser();
-    this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.2;
-    this.analyser.minDecibels = -100;
-    this.analyser.maxDecibels = -25;
+    this.analyser.fftSize = 4096;               // ~12 Hz per bin at 48 kHz
+    this.analyser.smoothingTimeConstant = 0.5;
+    this.setRange(this.range?.min ?? -100, this.range?.max ?? -25);
     this.gain = this.ctx.createGain();
     this.gain.gain.value = 0;
     this.gain.connect(this.ctx.destination);
@@ -31,6 +30,7 @@ export class LiveAudio {
       await this.#hls(name);
       this.mode = "HLS";
     }
+    if (this.pitch) await this.setPitch(this.pitch);
     return this.mode;
   }
 
@@ -65,8 +65,7 @@ export class LiveAudio {
     this.el.srcObject = stream;
     this.el.play().catch(() => {});
     const src = this.ctx.createMediaStreamSource(stream);
-    src.connect(this.analyser);
-    src.connect(this.gain);
+    this.#route(src);
   }
 
   async #hls(name) {
@@ -78,9 +77,59 @@ export class LiveAudio {
     el.src = `/live/${encodeURIComponent(name)}/index.m3u8`;
     this.el = el;
     await el.play();
-    const src = this.ctx.createMediaElementSource(el);
+    this.#route(this.ctx.createMediaElementSource(el));
+  }
+
+  /** The analyser always sees the original sound; the speakers get the (optionally shifted) sound. */
+  #route(src) {
+    this.src = src;
     src.connect(this.analyser);
-    src.connect(this.gain);
+    this.#toSpeakers();
+  }
+
+  #toSpeakers() {
+    if (!this.src) return;
+    try { this.src.disconnect(this.gain); } catch { /* not connected */ }
+    try { this.src.disconnect(this.shifter); } catch { /* not connected */ }
+    if (this.shifter) this.src.connect(this.shifter);
+    else this.src.connect(this.gain);
+  }
+
+  /** Minimum/maximum dB of the colour scale ("Forstærkning"). */
+  setRange(min, max) {
+    this.range = { min, max };
+    if (this.analyser) {
+      this.analyser.minDecibels = min;
+      this.analyser.maxDecibels = Math.max(max, min + 5);
+    }
+  }
+
+  /** Lower the pitch of what you hear by `semitones` (0 or null = off). Needs a secure context. */
+  async setPitch(semitones) {
+    this.pitch = semitones || 0;
+    if (!this.ctx) return;
+    if (!this.pitch) {
+      this.shifter?.disconnect();
+      this.shifter = null;
+      this.#toSpeakers();
+      return;
+    }
+    try {
+      if (!this.ctx.audioWorklet) throw new Error("AudioWorklet kræver HTTPS eller localhost");
+      if (!this.workletReady) this.workletReady = this.ctx.audioWorklet.addModule("/js/pitch-worklet.js");
+      await this.workletReady;
+      if (!this.shifter) {
+        this.shifter = new AudioWorkletNode(this.ctx, "pitch-shift", { outputChannelCount: [1] });
+        this.shifter.connect(this.gain);
+      }
+      this.shifter.parameters.get("ratio").value = 2 ** (this.pitch / 12);
+      this.#toSpeakers();
+    } catch (err) {
+      console.info("Frekvensforskydning ikke tilgængelig:", err.message);
+      this.workletReady = null;
+      this.shifter = null;
+      this.#toSpeakers();
+    }
   }
 
   listen(on) {
@@ -96,6 +145,9 @@ export class LiveAudio {
     this.pc?.close();
     this.pc = null;
     if (this.el) { this.el.pause(); this.el.srcObject = null; this.el.removeAttribute("src"); this.el = null; }
+    this.src = null;
+    this.shifter?.disconnect();
+    this.shifter = null;
     this.gain?.disconnect();
     this.analyser?.disconnect();
   }

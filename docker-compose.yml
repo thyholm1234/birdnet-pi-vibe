@@ -73,6 +73,7 @@ services:
       MTX_API: http://mediamtx:9997
       MTX_RTSP: rtsp://mediamtx:8554
       API_URL: http://api:8080
+      PUBLIC_URL: ${PUBLIC_URL:-}
     mem_limit: 384m
 
   api:

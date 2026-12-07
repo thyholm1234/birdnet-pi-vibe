@@ -9,7 +9,7 @@ export async function mount(root, { query }) {
   let days = Number(query.get("days")) || 30;
   render(root, html`
     <header class="page-head">
-      <div><p class="eyebrow">Overblik</p><h1>Statistik</h1></div>
+      <h1>Statistik</h1>
       <div class="seg" role="radiogroup" aria-label="Periode">
         ${[[7, "7 dage"], [30, "30 dage"], [90, "90 dage"], [365, "1 år"]].map(([v, l]) => html`
           <label><input type="radio" name="days" value="${v}" ${days === v ? "checked" : ""}>${l}</label>`)}
@@ -26,7 +26,7 @@ export async function mount(root, { query }) {
       <section class="card full">
         <div class="card-head">
           <h2>Fund pr. dag</h2>
-          <span class="muted">${num(total)} fund · <span class="chip new">linje = antal arter</span></span>
+          <span class="muted">${num(total)} fund · linjen viser antal arter</span>
         </div>
         ${barChart(series.map((d) => d.count), {
           labels: series.map((d) => d.label), line: series.map((d) => d.species), labelEvery: every,

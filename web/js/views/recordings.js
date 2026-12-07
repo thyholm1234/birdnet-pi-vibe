@@ -3,9 +3,9 @@
 // skipped by the browser (content-visibility) and images load lazily.
 import { api } from "../api.js";
 import { html, render, $, $$, pct, prettyDate, hhmm, speciesHref, debounce, hydrateVars, yieldToMain } from "../util.js";
-import { play, markRows } from "../player.js";
+import { play, markRows, seekPlay } from "../player.js";
 import { openDetection } from "../detail.js";
-import { toast, requireLogin } from "../ui.js";
+import { toast, withAuth } from "../ui.js";
 import { renderClip } from "../spectrogram.js";
 
 export const title = "Optagelser";
@@ -21,7 +21,7 @@ export async function mount(root, { query }) {
   };
   render(root, html`
     <header class="page-head">
-      <div><p class="eyebrow">Arkiv</p><h1>Optagelser</h1></div>
+      <h1>Optagelser</h1>
       <a class="btn small" id="export" href="/api/export.csv" download>Eksporter CSV</a>
     </header>
     <form class="toolbar" id="filters" role="search">
@@ -144,10 +144,17 @@ export async function mount(root, { query }) {
     const del = e.target.closest("[data-del]");
     if (del) {
       const d = byId.get(Number(del.dataset.del));
-      if (!confirm(`Slet dette fund af ${d.com}?`) || !(await requireLogin())) return;
-      await api.del(`detections/${d.id}`);
+      if (!confirm(`Slet dette fund af ${d.com}?`)) return;
+      try { if ((await withAuth(() => api.del(`detections/${d.id}`))) === undefined) return; }
+      catch (err) { toast(`Kunne ikke slette: ${err.message}`); return; }
       $$(`[data-id="${d.id}"]`, root).forEach((n) => n.remove());
       toast(`${d.com} slettet`);
+      return;
+    }
+    const sp = e.target.closest(".rec .spec");
+    if (sp) {
+      const d = byId.get(Number(sp.closest(".rec").dataset.id));
+      if (d?.audio) { const r = sp.getBoundingClientRect(); seekPlay(d, Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))); }
       return;
     }
     const info = e.target.closest("[data-info]");
@@ -171,11 +178,11 @@ function row(d, showDate) {
         : html`<span class="icon-btn" aria-hidden="true"></span>`}
       <div>
         <a class="name" href="${speciesHref(d.sci)}" data-link>${d.com}</a>
-        <div class="sub"><span>${showDate ? `${prettyDate(d.date)} ` : ""}${hhmm(d.time)}</span><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span>${d.legacy ? html`<span class="chip">BirdNET-Pi</span>` : ""}</div>
+        <div class="sub"><span>${showDate ? `${prettyDate(d.date)} ` : ""}${hhmm(d.time)}</span><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span>${d.legacy ? html`<span class="imported">importeret</span>` : ""}</div>
       </div>
-      <div class="spec">${d.spectrogram
+      <div class="spec ${d.audio ? "seekable" : ""}">${d.spectrogram
         ? html`<img src="${d.spectrogram}" alt="" loading="lazy" decoding="async">`
-        : d.audio ? html`<canvas data-render="${d.audio}" aria-hidden="true"></canvas>` : ""}</div>
+        : d.audio ? html`<canvas data-render="${d.audio}" aria-hidden="true"></canvas>` : ""}<span class="playhead"></span></div>
       <div class="rec-actions">
         <button class="icon-btn" data-info="${d.id}" aria-label="Detaljer om ${d.com}"><svg><use href="#i-more"/></svg></button>
       </div>

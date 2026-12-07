@@ -32,7 +32,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "2026.12"
+var version = "2026.12.1"
 
 func sortSlice[T any](s []T, less func(a, b T) bool) {
 	slices.SortFunc(s, func(a, b T) int {
@@ -84,8 +84,10 @@ func main() {
 	a.importer = &Importer{db: db, dataDir: dataDir, legacyDir: a.legacyDir, settings: settings}
 	a.hub.onDet = append(a.hub.onDet, a.ha.OnDetection)
 	cur, _ := settings.Get()
+	setLogLevel(cur)
 	a.ha.Apply(cur)
 	settings.OnChange(a.ha.Apply)
+	settings.OnChange(setLogLevel)
 	go watchDetections(db, a.hub, a.kick)
 	go a.housekeeping()
 
@@ -105,6 +107,7 @@ func main() {
 type Auth struct {
 	password string
 	key      []byte
+	limiter  loginLimiter
 }
 
 func newAuth(password, dataDir string) *Auth {
@@ -126,20 +129,29 @@ func (au *Auth) sign(exp int64) string {
 	return strconv.FormatInt(exp, 10) + "." + hex.EncodeToString(m.Sum(nil))
 }
 
+// token extracts the session token from the cookie or an "Authorization: Bearer" header.
+// The header is the fallback for places where the cookie is not sent (a cross-site iframe).
+func (au *Auth) token(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimSpace(h[len("Bearer "):])
+	}
+	if c, err := r.Cookie("bn_session"); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
 func (au *Auth) ok(r *http.Request) bool {
 	if !au.enabled() {
 		return true
 	}
-	c, err := r.Cookie("bn_session")
-	if err != nil {
-		return false
-	}
-	expStr, _, found := strings.Cut(c.Value, ".")
+	tok := au.token(r)
+	expStr, _, found := strings.Cut(tok, ".")
 	exp, err := strconv.ParseInt(expStr, 10, 64)
 	if !found || err != nil || exp < time.Now().Unix() {
 		return false
 	}
-	return hmac.Equal([]byte(c.Value), []byte(au.sign(exp)))
+	return hmac.Equal([]byte(tok), []byte(au.sign(exp)))
 }
 
 func (au *Auth) require(h http.HandlerFunc) http.HandlerFunc {
@@ -156,28 +168,111 @@ func (au *Auth) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"required": au.enabled(), "logged_in": au.ok(r)})
 }
 
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// setSessionCookie sets (value != "") or deletes the cookie with identical attributes, so
+// deleting always works. Over HTTPS the cookie is SameSite=None; Secure; Partitioned so it
+// also survives inside a Home Assistant iframe; over plain HTTP browsers reject that, so Lax.
+func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, exp int64) {
+	c := http.Cookie{Name: "bn_session", Value: value, Path: "/", HttpOnly: true}
+	if isHTTPS(r) {
+		c.SameSite, c.Secure, c.Partitioned = http.SameSiteNoneMode, true, true
+	} else {
+		c.SameSite = http.SameSiteLaxMode
+	}
+	if value == "" {
+		c.MaxAge = -1
+	} else {
+		c.Expires = time.Unix(exp, 0)
+	}
+	http.SetCookie(w, &c)
+}
+
+// loginLimiter: at most 10 failed attempts per IP per 10 minutes.
+type loginLimiter struct {
+	mu   sync.Mutex
+	fail map[string][]time.Time
+}
+
+const (
+	loginMax    = 10
+	loginWindow = 10 * time.Minute
+)
+
+func clientIP(r *http.Request) string {
+	if h := r.Header.Get("X-Forwarded-For"); h != "" {
+		first, _, _ := strings.Cut(h, ",")
+		return strings.TrimSpace(first)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (l *loginLimiter) recent(ip string) []time.Time {
+	cut := time.Now().Add(-loginWindow)
+	list := l.fail[ip][:0]
+	for _, t := range l.fail[ip] {
+		if t.After(cut) {
+			list = append(list, t)
+		}
+	}
+	if len(list) == 0 {
+		delete(l.fail, ip)
+	} else {
+		l.fail[ip] = list
+	}
+	return list
+}
+
+func (l *loginLimiter) blocked(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.recent(ip)) >= loginMax
+}
+
+func (l *loginLimiter) record(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fail == nil {
+		l.fail = map[string][]time.Time{}
+	}
+	l.fail[ip] = append(l.recent(ip), time.Now())
+}
+
 func (au *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Password string `json:"password"`
 	}
 	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	if !au.enabled() {
-		writeJSON(w, 200, map[string]bool{"logged_in": true})
+		writeJSON(w, 200, map[string]any{"logged_in": true})
+		return
+	}
+	ip := clientIP(r)
+	if au.limiter.blocked(ip) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindow.Seconds())))
+		fail(w, http.StatusTooManyRequests, "For mange forsøg. Vent et par minutter og prøv igen.")
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(au.password)) != 1 {
+		au.limiter.record(ip)
 		time.Sleep(700 * time.Millisecond)
 		fail(w, http.StatusUnauthorized, "forkert adgangskode")
 		return
 	}
 	exp := time.Now().Add(90 * 24 * time.Hour).Unix()
-	http.SetCookie(w, &http.Cookie{Name: "bn_session", Value: au.sign(exp), Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil, Expires: time.Unix(exp, 0)})
-	writeJSON(w, 200, map[string]bool{"logged_in": true})
+	tok := au.sign(exp)
+	setSessionCookie(w, r, tok, exp)
+	writeJSON(w, 200, map[string]any{"logged_in": true, "token": tok})
 }
 
 func (au *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: "bn_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	setSessionCookie(w, r, "", 0)
 	writeJSON(w, 200, map[string]bool{"logged_in": false})
 }
 
@@ -377,7 +472,7 @@ func securityHeaders(h http.Handler) http.Handler {
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "same-origin")
 		// Home Assistant may show the app in a dashboard iframe, so framing is allowed.
-		hd.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob: https://upload.wikimedia.org; "+
+		hd.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob: https://upload.wikimedia.org https://live.staticflickr.com; "+
 			"connect-src 'self' https://*.wikipedia.org; media-src 'self' blob:; style-src 'self'; script-src 'self'; "+
 			"worker-src 'self'; object-src 'none'; base-uri 'self'")
 		h.ServeHTTP(w, r)
@@ -458,7 +553,8 @@ func (a *App) housekeeping() {
 			a.purge(`SELECT id, file, spectrogram FROM detections WHERE file LIKE 'clips/%' AND ts < ? AND `+protect+` LIMIT 500`,
 				cutoff, s.KeepBest)
 		}
-		for i := 0; i < 20 && s.MinFreeGB > 0 && freeGB(a.dataDir) < s.MinFreeGB; i++ {
+		// "keep" means: never delete recordings to make room (the analyzer stops saving audio instead).
+		for i := 0; i < 20 && s.FullDisk == "purge" && s.MinFreeGB > 0 && freeGB(a.dataDir) < s.MinFreeGB; i++ {
 			if a.purge(`SELECT id, file, spectrogram FROM detections WHERE file LIKE 'clips/%' AND `+protect+` ORDER BY ts LIMIT 200`, s.KeepBest) == 0 {
 				break
 			}
@@ -494,7 +590,7 @@ func (a *App) purge(q string, args ...any) int {
 		a.db.Exec(`UPDATE detections SET file = NULL, spectrogram = NULL WHERE id = ?`, it.id)
 	}
 	if len(items) > 0 {
-		log.Printf("housekeeping: removed %d old recordings", len(items))
+		infof("housekeeping: removed %d old recordings", len(items))
 	}
 	return len(items)
 }

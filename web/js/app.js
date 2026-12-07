@@ -13,15 +13,22 @@ const routes = [
   { re: /^\/arter\/?$/, nav: "species", load: () => import("./views/species.js") },
   { re: /^\/arter\/(?<sci>[^/]+)\/?$/, nav: "species", load: () => import("./views/species.js") },
   { re: /^\/statistik\/?$/, nav: "stats", load: () => import("./views/stats.js") },
-  { re: /^\/indstillinger\/?$/, nav: "settings", load: () => import("./views/settings.js") },
+  { re: /^\/indstillinger(?:\/(?<tab>[a-z-]+))?\/?$/, nav: "settings", load: () => import("./views/settings.js") },
 ];
 
 const viewRef = { el: $("#view") };
+let lastUrl = location.href;
+
+/** Leaving a settings page with unsaved changes asks first. */
+function canLeave() {
+  return !state.dirty?.() || confirm("Du har ændringer, der ikke er gemt. Forlad siden alligevel?");
+}
 let cleanup = null;
 let navToken = 0;
 
 async function route({ focus = false } = {}) {
   const token = ++navToken;
+  lastUrl = location.href;
   const url = new URL(location.href);
   const r = routes.find((x) => x.re.test(url.pathname)) || routes[0];
   const params = url.pathname.match(r.re)?.groups || {};
@@ -48,7 +55,9 @@ async function route({ focus = false } = {}) {
     if (focus) fresh.focus({ preventScroll: true });
   };
   if (document.startViewTransition && focus && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    document.startViewTransition(swap);
+    const vt = document.startViewTransition(swap);
+    // A newer navigation skips the running transition; that is fine, not an error.
+    for (const k of ["ready", "finished", "updateCallbackDone"]) vt[k].catch(() => {});
   } else {
     swap();
   }
@@ -58,6 +67,7 @@ export function navigate(href, { replace = false } = {}) {
   const url = new URL(href, location.href);
   if (url.origin !== location.origin) { location.href = href; return; }
   if (url.pathname + url.search === location.pathname + location.search) return;
+  if (!canLeave()) return;
   history[replace ? "replaceState" : "pushState"](null, "", url);
   scrollTo({ top: 0 });
   route({ focus: true });
@@ -72,7 +82,10 @@ document.addEventListener("click", (e) => {
   a.closest("dialog")?.close();
   navigate(href);
 });
-addEventListener("popstate", () => route({ focus: false }));
+addEventListener("popstate", () => {
+  if (!canLeave()) { history.pushState(null, "", lastUrl); return; } // stay where we were
+  route({ focus: false });
+});
 
 /* --------------------------------------------------------- live events -- */
 

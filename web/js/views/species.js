@@ -3,7 +3,8 @@ import { api } from "../api.js";
 import { html, render, $, num, pct, prettyDate, speciesHref, debounce, hydrateVars, localDate } from "../util.js";
 import { avatar, hydratePhotos, photo, creditLink } from "../images.js";
 import { barChart, dailySeries } from "../charts.js";
-import { play, markRows } from "../player.js";
+import { play, markRows, seekPlay } from "../player.js";
+import { specView, hydrateSpec } from "../specview.js";
 
 export const title = "Arter";
 
@@ -12,7 +13,7 @@ export async function mount(root, { params, query }) {
   const period = query.get("period") || "all";
   render(root, html`
     <header class="page-head">
-      <div><p class="eyebrow">Artsliste</p><h1>Arter</h1><p id="sp-count">&nbsp;</p></div>
+      <div><h1>Arter</h1><p id="sp-count">&nbsp;</p></div>
       <div class="row">
         <div class="seg" role="radiogroup" aria-label="Periode">
           ${[["7", "7 dage"], ["30", "30 dage"], ["365", "År"], ["all", "Altid"]].map(([v, l]) => html`
@@ -94,12 +95,7 @@ async function detail(root, sci) {
       ${avatar(s.sci, s.com, 128)}
       <div class="stack">
         <div><h1>${s.com}</h1><em>${s.sci}</em></div>
-        <div class="row">
-          <span class="chip ok">${num(s.count)} fund</span>
-          <span class="chip">Først hørt ${prettyDate(s.first)}</span>
-          <span class="chip">Senest ${prettyDate(s.last.slice(0, 10))} ${s.last.slice(11, 16)}</span>
-          <span class="chip">Bedste ${pct(s.max_conf)}</span>
-        </div>
+        <p class="meta-line"><strong>${num(s.count)} fund</strong><span>Først hørt ${prettyDate(s.first)}</span><span>Senest ${prettyDate(s.last.slice(0, 10))} ${s.last.slice(11, 16)}</span><span>Bedste ${pct(s.max_conf)}</span></p>
         <div class="row">
           <a class="btn small" href="/optagelser?sci=${encodeURIComponent(s.sci)}" data-link>Alle optagelser</a>
           <a class="btn small ghost" href="https://en.wikipedia.org/wiki/${encodeURIComponent(s.sci.replace(/ /g, "_"))}" target="_blank" rel="noopener">Wikipedia</a>
@@ -110,13 +106,21 @@ async function detail(root, sci) {
     </header>
     <div class="two-col">
       <section class="card full"><div class="card-head"><h2>Bedste optagelser</h2></div>
-        <div class="rec-list">${s.best.length ? s.best.map((d) => html`
-          <article class="rec" data-id="${d.id}">
-            <button class="icon-btn filled" data-play="${d.id}" aria-label="Afspil"><svg><use href="#i-play"/></svg></button>
-            <div><span class="name">${prettyDate(d.date)}</span><div class="sub"><span>${d.time.slice(0, 5)}</span><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span></div></div>
-            <div class="spec">${d.spectrogram ? html`<img src="${d.spectrogram}" alt="" loading="lazy" decoding="async">` : ""}</div>
-            <span></span>
-          </article>`) : html`<p class="muted">Ingen gemte optagelser.</p>`}</div>
+        ${s.best.length ? html`
+          <div class="stack">
+            <div class="best" data-spec-id="${s.best[0].id}">
+              ${specView({ src: s.best[0].spectrogram, audio: s.best[0].audio, duration: s.best[0].duration })}
+              <div class="row"><button class="btn primary small" data-play="${s.best[0].id}"><svg><use href="#i-play"/></svg>Afspil</button>
+                <span class="muted">${prettyDate(s.best[0].date)} ${s.best[0].time.slice(0, 5)} · <span class="conf" data-c="${s.best[0].confidence}">${pct(s.best[0].confidence)}</span></span></div>
+            </div>
+            <div class="rec-list">${s.best.slice(1).map((d) => html`
+              <article class="rec" data-id="${d.id}">
+                <button class="icon-btn filled" data-play="${d.id}" aria-label="Afspil"><svg><use href="#i-play"/></svg></button>
+                <div><span class="name">${prettyDate(d.date)}</span><div class="sub"><span>${d.time.slice(0, 5)}</span><span class="conf" data-c="${d.confidence}">${pct(d.confidence)}</span></div></div>
+                <div class="spec seekable">${d.spectrogram ? html`<img src="${d.spectrogram}" alt="" loading="lazy" decoding="async">` : d.audio ? html`<canvas data-render="${d.audio}" aria-hidden="true"></canvas>` : ""}<span class="playhead"></span></div>
+                <span></span>
+              </article>`)}</div>
+          </div>` : html`<p class="muted">Ingen gemte optagelser.</p>`}
       </section>
       <section class="card"><div class="card-head"><h2>De sidste 60 dage</h2></div>
         ${barChart(series.map((d) => d.count), { labels: series.map((d) => d.label), labelEvery: 10, title: "Fund pr. dag" })}
@@ -130,12 +134,19 @@ async function detail(root, sci) {
     </div>`);
   hydratePhotos(root);
   hydrateVars(root);
+  hydrateSpec(root);
   markRows();
   photo(s.sci).then((p) => { if (p) $("#credit", root).innerHTML = creditLink(p); });
   const byId = new Map(s.best.map((d) => [d.id, d]));
   root.addEventListener("click", (e) => {
     const b = e.target.closest("[data-play]");
-    if (b) play(byId.get(Number(b.dataset.play)));
+    if (b) { play(byId.get(Number(b.dataset.play))); return; }
+    const sp = e.target.closest(".rec .spec");
+    if (sp) {
+      const d = byId.get(Number(sp.closest(".rec").dataset.id));
+      const r = sp.getBoundingClientRect();
+      if (d?.audio) seekPlay(d, Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)));
+    }
   });
   document.title = `${s.com} · BirdNET Stream`;
 }

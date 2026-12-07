@@ -16,6 +16,7 @@ import (
 // sensors and an event entity appear automatically under one "BirdNET" device.
 type HomeAssistant struct {
 	db        *sql.DB
+	envURL    string // PUBLIC_URL from the environment (fallback)
 	publicURL string
 	mu        sync.Mutex
 	client    mqtt.Client
@@ -25,7 +26,14 @@ type HomeAssistant struct {
 }
 
 func newHomeAssistant(db *sql.DB, publicURL string) *HomeAssistant {
-	return &HomeAssistant{db: db, publicURL: strings.TrimRight(publicURL, "/"), status: "off"}
+	u := strings.TrimRight(publicURL, "/")
+	return &HomeAssistant{db: db, envURL: u, publicURL: u, status: "off"}
+}
+
+func (ha *HomeAssistant) pubURL() string {
+	ha.mu.Lock()
+	defer ha.mu.Unlock()
+	return ha.publicURL
 }
 
 func (ha *HomeAssistant) Status() string {
@@ -46,6 +54,10 @@ func (ha *HomeAssistant) Apply(s Settings) {
 	same := ha.cfg == s.MQTT && ha.site == s.SiteName && ha.client != nil
 	old := ha.client
 	ha.cfg, ha.site = s.MQTT, s.SiteName
+	ha.publicURL = ha.envURL
+	if s.PublicURL != "" {
+		ha.publicURL = s.PublicURL
+	}
 	ha.mu.Unlock()
 	if same && s.MQTT.Enabled {
 		return
@@ -115,8 +127,8 @@ func (ha *HomeAssistant) announce(c mqtt.Client) {
 		"manufacturer": "BirdNET Stream",
 		"model":        "BirdNET V2.4",
 	}
-	if ha.publicURL != "" {
-		device["configuration_url"] = ha.publicURL
+	if u := ha.pubURL(); u != "" {
+		device["configuration_url"] = u
 	}
 	avail := ha.topic("status")
 	entities := []struct {
@@ -160,14 +172,14 @@ func (ha *HomeAssistant) payload(d Detection) map[string]any {
 		"id": d.ID, "com": d.Com, "sci": d.Sci, "confidence": d.Confidence,
 		"date": d.Date, "time": d.Time, "ts": d.TS, "source": d.Source,
 	}
-	if ha.publicURL != "" {
+	if u := ha.pubURL(); u != "" {
 		if d.Audio != "" {
-			p["audio_url"] = ha.publicURL + d.Audio
+			p["audio_url"] = u + d.Audio
 		}
 		if d.Spectrogram != "" {
-			p["spectrogram_url"] = ha.publicURL + d.Spectrogram
+			p["spectrogram_url"] = u + d.Spectrogram
 		}
-		p["url"] = fmt.Sprintf("%s/?detection=%d", ha.publicURL, d.ID)
+		p["url"] = fmt.Sprintf("%s/?detection=%d", u, d.ID)
 	}
 	return p
 }

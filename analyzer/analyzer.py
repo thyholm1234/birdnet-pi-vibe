@@ -15,6 +15,7 @@ import math
 import os
 import queue
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -25,7 +26,8 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+from string import Template
 
 import numpy as np
 
@@ -64,13 +66,49 @@ DEFAULTS = {
     "auto_streams": True,
     "streams": [],
     "birdweather": {"enabled": False, "token": ""},
+    "audio_format": "mp3",
+    "audio_bitrate": 128,
+    "full_disk": "purge",
+    "min_free_gb": 1,
+    "public_url": "",
+    "heartbeat_url": "",
+    "log_level": "info",
+    "whitelist": [],
+    "notifications": {
+        "enabled": False, "apprise_urls": [], "title": "Ny fugl: $comname",
+        "body": "$comname ($sciname) blev hørt med $confidence sikkerhed kl. $time",
+        "each_detection": False, "new_species": True, "new_species_today": False, "weekly_report": False,
+        "min_seconds_per_species": 0, "only_species": [], "exclude_species": [],
+    },
+}
+
+PUBLIC_URL_ENV = os.environ.get("PUBLIC_URL", "").rstrip("/")
+MODEL_INFO = {"name": "BirdNET GLOBAL 6K", "version": "V2.4", "variant": "FP16"}
+AUDIO_FORMATS = {  # setting -> (file extension, ffmpeg codec arguments; {br} is the bitrate in kbit/s)
+    "mp3": (".mp3", ["-c:a", "libmp3lame", "-b:a", "{br}k"]),
+    "ogg": (".ogg", ["-c:a", "libopus", "-b:a", "{br}k"]),
+    "flac": (".flac", ["-c:a", "flac"]),
+    "wav": (".wav", ["-c:a", "pcm_s16le"]),
 }
 
 STOP = threading.Event()
 
 
-def log(*args):
-    print(f"[analyzer {datetime.now():%H:%M:%S}]", *args, flush=True)
+LEVELS = {"error": 0, "info": 1, "debug": 2}
+
+
+def log(*args, level: str = "info"):
+    """Print a line when the chosen log level (settings) includes `level`."""
+    try:
+        wanted = LEVELS.get(str(SETTINGS["log_level"]), 1)
+    except NameError:  # before the settings exist
+        wanted = 1
+    if LEVELS.get(level, 1) <= wanted:
+        print(f"[analyzer {datetime.now():%H:%M:%S}]", *args, flush=True)
+
+
+def elog(*args):
+    log(*args, level="error")
 
 
 # ---------------------------------------------------------------- database --
@@ -194,6 +232,16 @@ class Model:
             log(f"location filter: {int(self.allowed.sum())} species expected this week")
         return self.allowed
 
+    def filter_report(self, now: datetime) -> dict:
+        """The species that pass the location filter now (what the UI lists), computed from the cached mask."""
+        allowed = self.location_filter(now)
+        keep = ~self.non_species
+        if allowed is not None:
+            keep = keep & allowed
+        species = [{"sci": s, "com": c} for (s, c), k in zip(self.labels, keep) if k]
+        return {"week": week48(now), "sf_thresh": float(SETTINGS["sf_thresh"]), "language": self.language,
+                "filtered": allowed is not None, "count": len(species), "species": species}
+
     def predict(self, window: np.ndarray) -> np.ndarray:
         x = np.expand_dims(window.astype(np.float32) / 32768.0, 0)
         t0 = time.perf_counter()
@@ -262,27 +310,36 @@ class Writer:
         try:
             when = datetime.fromtimestamp(p.ts)
             date, clock = when.strftime("%Y-%m-%d"), when.strftime("%H:%M:%S")
-            rel_dir = os.path.join("clips", date, safe(p.sci))
-            os.makedirs(os.path.join(DATA_DIR, rel_dir), exist_ok=True)
-            base = f"{safe(p.com)}-{round(p.confidence * 100)}-{date}-{when:%H%M%S}-{safe(source)}"
-            audio_rel = os.path.join(rel_dir, base + ".mp3")
-            spec_rel = os.path.join(rel_dir, base + ".webp")
-            cmd = [
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "-",
-                "-filter_complex",
-                "[0:a]asplit[a][s];[s]showspectrumpic=s=960x240:legend=0:fscale=lin:scale=log:"
-                "color=viridis:stop=12000:drange=90[img]",
-                "-map", "[a]", "-c:a", "libmp3lame", "-b:a", "128k", os.path.join(DATA_DIR, audio_rel),
-                "-map", "[img]", "-frames:v", "1", "-c:v", "libwebp", "-quality", "72",
-                os.path.join(DATA_DIR, spec_rel),
-            ]
-            res = subprocess.run(cmd, input=audio.tobytes(), capture_output=True, timeout=60)
-            if res.returncode != 0:
-                log("clip encoding failed:", res.stderr.decode(errors="replace")[-300:])
-                spec_rel = None if not os.path.exists(os.path.join(DATA_DIR, spec_rel)) else spec_rel
-                if not os.path.exists(os.path.join(DATA_DIR, audio_rel)):
-                    audio_rel = None
+            # Notifications need to know if this is the first time ever / today, so ask before inserting.
+            first_ever, first_today = NOTIFIER.novelty(self.con, p.sci, date)
+            audio_rel = spec_rel = None
+            if SETTINGS["full_disk"] == "keep" and disk_low():
+                log(f"disk is nearly full: not saving audio for {p.com} (full_disk=keep)")
+            else:
+                fmt = SETTINGS["audio_format"] if SETTINGS["audio_format"] in AUDIO_FORMATS else "mp3"
+                ext, codec = AUDIO_FORMATS[fmt]
+                codec = [c.replace("{br}", str(int(SETTINGS["audio_bitrate"]))) for c in codec]
+                rel_dir = os.path.join("clips", date, safe(p.sci))
+                os.makedirs(os.path.join(DATA_DIR, rel_dir), exist_ok=True)
+                base = f"{safe(p.com)}-{round(p.confidence * 100)}-{date}-{when:%H%M%S}-{safe(source)}"
+                audio_rel = os.path.join(rel_dir, base + ext)
+                spec_rel = os.path.join(rel_dir, base + ".webp")
+                cmd = [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "-",
+                    "-filter_complex",
+                    "[0:a]asplit[a][s];[s]showspectrumpic=s=1200x384:legend=0:fscale=lin:scale=log:"
+                    "color=viridis:stop=12000:drange=90[img]",
+                    "-map", "[a]", *codec, os.path.join(DATA_DIR, audio_rel),
+                    "-map", "[img]", "-frames:v", "1", "-c:v", "libwebp", "-quality", "72",
+                    os.path.join(DATA_DIR, spec_rel),
+                ]
+                res = subprocess.run(cmd, input=audio.tobytes(), capture_output=True, timeout=60)
+                if res.returncode != 0:
+                    elog("clip encoding failed:", res.stderr.decode(errors="replace")[-300:])
+                    spec_rel = None if not os.path.exists(os.path.join(DATA_DIR, spec_rel)) else spec_rel
+                    if not os.path.exists(os.path.join(DATA_DIR, audio_rel)):
+                        audio_rel = None
             cur = self.con.execute(
                 """INSERT OR IGNORE INTO detections
                    (ts, date, time, sci_name, com_name, confidence, source, lat, lon, cutoff, week,
@@ -294,10 +351,165 @@ class Writer:
             )
             log(f"{source}: {p.com} ({p.sci}) {p.confidence:.0%}")
             notify(cur.lastrowid)
+            if cur.rowcount:
+                NOTIFIER.on_detection(cur.lastrowid, p, date, clock, first_ever, first_today)
             if cur.rowcount and BIRDWEATHER.wanted():
                 BIRDWEATHER.enqueue(p, audio, meta)
         except Exception as exc:  # never let one clip stop the analyzer
-            log("could not save detection:", exc)
+            elog("could not save detection:", exc)
+
+
+def disk_low() -> bool:
+    try:
+        return shutil.disk_usage(DATA_DIR).free / 1e9 < float(SETTINGS["min_free_gb"])
+    except OSError:
+        return False
+
+
+def public_url() -> str:
+    return (SETTINGS["public_url"] or PUBLIC_URL_ENV or "").rstrip("/")
+
+
+# ----------------------------------------------------------- notifications --
+
+def send_apprise(urls: list[str], title: str, body: str) -> tuple[bool, str]:
+    """Send through Apprise (all of its URL schemes). Returns (ok, error). URLs are never logged."""
+    try:
+        import apprise
+    except ImportError:
+        return False, "Apprise er ikke installeret i genkenderen"
+    ap = apprise.Apprise()
+    added = 0
+    for url in urls:
+        if ap.add(url):
+            added += 1
+    if not added:
+        return False, "Ingen af adresserne er gyldige Apprise-adresser"
+    try:
+        ok = ap.notify(title=title, body=body)
+    except Exception as exc:
+        return False, f"Afsendelse fejlede ({type(exc).__name__})"
+    return (True, "") if ok else (False, "Mindst én modtager svarede ikke – tjek adresserne")
+
+
+class Notifier:
+    """Sends Apprise messages for detections and the weekly report, never blocking the analyzer."""
+
+    def __init__(self):
+        self.q: queue.Queue = queue.Queue(maxsize=50)
+        self.last_sent: dict[str, float] = {}
+        self.thread = threading.Thread(target=self._run, name="notify", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def cfg(self) -> dict:
+        return {**DEFAULTS["notifications"], **(SETTINGS["notifications"] or {})}
+
+    def active(self) -> bool:
+        c = self.cfg()
+        return bool(c["enabled"] and c["apprise_urls"])
+
+    @staticmethod
+    def novelty(con: sqlite3.Connection, sci: str, date: str) -> tuple[bool, bool]:
+        try:
+            ever = con.execute("SELECT COUNT(*) FROM detections WHERE sci_name=?", (sci,)).fetchone()[0] == 0
+            today = con.execute("SELECT COUNT(*) FROM detections WHERE sci_name=? AND date=?", (sci, date)).fetchone()[0] == 0
+            return ever, today
+        except sqlite3.Error:
+            return False, False
+
+    @staticmethod
+    def _match(names: list[str], p: "Pending") -> bool:
+        wanted = {n.strip().lower() for n in names}
+        return p.sci.lower() in wanted or p.com.lower() in wanted
+
+    def on_detection(self, det_id: int, p: "Pending", date: str, clock: str, first_ever: bool, first_today: bool):
+        if not self.active():
+            return
+        c = self.cfg()
+        if not (c["each_detection"] or (c["new_species"] and first_ever) or (c["new_species_today"] and first_today)):
+            return
+        if c["only_species"] and not self._match(c["only_species"], p):
+            return
+        if c["exclude_species"] and self._match(c["exclude_species"], p):
+            return
+        now = time.time()
+        if now - self.last_sent.get(p.sci, 0) < int(c["min_seconds_per_species"] or 0):
+            return
+        self.last_sent[p.sci] = now
+        base = public_url()
+        values = {
+            "comname": p.com, "sciname": p.sci, "confidence": f"{round(p.confidence * 100)}%",
+            "date": date, "time": clock[:5],
+            "listenurl": f"{base}/?detection={det_id}" if base else "",
+            "friendlyurl": f"{base}/arter/{urllib.parse.quote(p.sci)}" if base else "",
+        }
+        try:
+            self.q.put_nowait((list(c["apprise_urls"]), Template(c["title"]).safe_substitute(values),
+                               Template(c["body"]).safe_substitute(values)))
+        except queue.Full:
+            log("notifications are backed up, dropping one")
+
+    def _run(self):
+        while not STOP.is_set():
+            try:
+                urls, title, body = self.q.get(timeout=1)
+            except queue.Empty:
+                continue
+            ok, err = send_apprise(urls, title, body)
+            if not ok:
+                elog("notification failed:", err)
+
+    def send_test(self) -> tuple[bool, str]:
+        c = self.cfg()
+        if not c["apprise_urls"]:
+            return False, "Ingen Apprise-adresser er gemt"
+        values = {"comname": "Solsort", "sciname": "Turdus merula", "confidence": "93%", "date": f"{datetime.now():%Y-%m-%d}",
+                  "time": f"{datetime.now():%H:%M}", "listenurl": public_url(), "friendlyurl": public_url()}
+        return send_apprise(list(c["apprise_urls"]), "[Test] " + Template(c["title"]).safe_substitute(values),
+                            Template(c["body"]).safe_substitute(values))
+
+    def weekly(self, con: sqlite3.Connection):
+        """On Mondays after 07:00: top species of the last seven days, once per week."""
+        c = self.cfg()
+        now = datetime.now()
+        if not (self.active() and c["weekly_report"]) or now.weekday() != 0 or now.hour < 7:
+            return
+        key = now.strftime("%G-W%V")
+        row = con.execute("SELECT value FROM status WHERE key='weekly_report_sent'").fetchone()
+        if row and row[0] == key:
+            return
+        since = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+        total, species = con.execute("SELECT COUNT(*), COUNT(DISTINCT sci_name) FROM detections WHERE date >= ?", (since,)).fetchone()
+        top = con.execute("SELECT MAX(com_name), COUNT(*) FROM detections WHERE date >= ? GROUP BY sci_name ORDER BY 2 DESC LIMIT 10", (since,)).fetchall()
+        body = f"{total} fund af {species} arter de sidste 7 dage.\n" + "\n".join(f"{n}: {k}" for n, k in top)
+        con.execute("INSERT INTO status(key, value, updated) VALUES('weekly_report_sent', ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated", (key, int(time.time())))
+        self.q.put_nowait((list(c["apprise_urls"]), "Ugerapport", body))
+
+
+NOTIFIER = Notifier()
+
+
+# --------------------------------------------------------------- heartbeat --
+
+_hb = {"last": 0.0}
+
+
+def heartbeat():
+    """GET the heartbeat URL at most once a minute while analysing (Healthchecks.io, Uptime Kuma …)."""
+    url = str(SETTINGS["heartbeat_url"] or "").strip()
+    if not url or time.time() - _hb["last"] < 60:
+        return
+    _hb["last"] = time.time()
+
+    def ping():
+        try:
+            urllib.request.urlopen(url, timeout=5).close()
+        except Exception:
+            pass  # a missing heartbeat is itself the signal; never disturb the analyzer
+    threading.Thread(target=ping, daemon=True).start()
 
 
 # -------------------------------------------------------------- birdweather --
@@ -371,7 +583,7 @@ class BirdWeather:
                  "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "flac", path],
                 input=audio.tobytes(), capture_output=True, timeout=60)
             if res.returncode != 0:
-                log("birdweather: FLAC encoding failed:", res.stderr.decode(errors="replace")[-200:])
+                elog("birdweather: FLAC encoding failed:", res.stderr.decode(errors="replace")[-200:])
                 return
             lat, lon = meta.get("lat"), meta.get("lon")
             self.con.execute(
@@ -382,7 +594,7 @@ class BirdWeather:
                  round(t_start, 2), round(t_end, 2), name))
             self.wake.set()
         except Exception as exc:
-            log("birdweather: could not queue detection:", exc)
+            elog("birdweather: could not queue detection:", exc)
 
     # -- consumer --
     def _run(self):
@@ -391,7 +603,7 @@ class BirdWeather:
                 self._drain()
                 self._publish_status()
             except Exception as exc:
-                log("birdweather:", exc)
+                elog("birdweather:", exc)
             self.wake.wait(15)
             self.wake.clear()
 
@@ -422,7 +634,7 @@ class BirdWeather:
                 self._finish(row[0], row[9])
             elif permanent:
                 self.last_error = err
-                log("birdweather: dropped detection:", err)
+                elog("birdweather: dropped detection:", err)
                 self._finish(row[0], row[9])
             else:
                 self.last_error = err
@@ -603,6 +815,7 @@ class StreamWorker:
         if lang != m.language:
             m.load_labels(lang)
         scores = m.predict(window)
+        heartbeat()
         if SETTINGS["privacy_filter"] and m.human.any() and scores[m.human].max() >= float(SETTINGS["privacy_threshold"]):
             return  # a human voice: never store this audio
         mask = scores >= float(SETTINGS["confidence"])
@@ -613,7 +826,9 @@ class StreamWorker:
         if include:
             mask &= np.array([s in include for s, _ in m.labels])
         elif allowed is not None:
-            mask &= allowed
+            # "Allow always" species skip the location filter (never the confidence limit).
+            white = set(SETTINGS["whitelist"] or [])
+            mask &= allowed | np.array([s in white for s, _ in m.labels]) if white else allowed
         if exclude:
             mask &= np.array([s not in exclude for s, _ in m.labels])
         st = self.state
@@ -674,13 +889,46 @@ def discover_streams() -> dict[str, str]:
                 if name.endswith("_raw") and item.get("ready"):
                     wanted[name[:-4]] = f"{MTX_RTSP}/{name}"
         except Exception as exc:
-            log("stream list unavailable:", exc)
+            log("stream list unavailable:", exc, level="debug")
     for entry in SETTINGS["streams"] or []:
         if isinstance(entry, dict) and entry.get("url") and entry.get("enabled", True):
             wanted[safe(entry.get("name") or entry["url"])] = entry["url"]
         elif isinstance(entry, str) and entry:
             wanted[safe(entry)] = entry
     return wanted
+
+
+def put_status(con: sqlite3.Connection, key: str, value: dict):
+    con.execute("INSERT INTO status(key, value, updated) VALUES(?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
+                (key, json.dumps(value, ensure_ascii=False), int(time.time())))
+
+
+_seen = {"test": None, "filter": None, "weekly": 0.0}
+
+
+def handle_requests(con: sqlite3.Connection, model: Model):
+    """Small jobs from the API: a test notification, the species-filter list, the weekly report."""
+    try:
+        row = con.execute("SELECT value FROM status WHERE key='notify_test_request'").fetchone()
+        if row:
+            req = json.loads(row[0])
+            if req.get("id") != _seen["test"]:
+                _seen["test"] = req.get("id")
+                ok, err = NOTIFIER.send_test()
+                put_status(con, "notify_test_result", {"id": req.get("id"), "ok": ok, "error": err})
+        # Re-publish the species list when what it depends on (settings, week) changed.
+        key = (SETTINGS.version, week48(datetime.now()))
+        if key != _seen["filter"]:
+            _seen["filter"] = key
+            if SETTINGS["language"] != model.language:
+                model.load_labels(SETTINGS["language"])
+            put_status(con, "species_filter", model.filter_report(datetime.now()))
+        if time.time() - _seen["weekly"] > 600:
+            _seen["weekly"] = time.time()
+            NOTIFIER.weekly(con)
+    except (sqlite3.Error, ValueError) as exc:
+        elog("requests:", exc)
 
 
 def main():
@@ -694,6 +942,7 @@ def main():
     log(f"model loaded ({THREADS} threads)")
     writer = Writer()
     BIRDWEATHER.start()
+    NOTIFIER.start()
     workers: dict[str, StreamWorker] = {}
     started = time.time()
     last_discover = 0.0
@@ -701,7 +950,7 @@ def main():
         try:
             SETTINGS.refresh(con)
         except sqlite3.Error as exc:
-            log("settings:", exc)
+            elog("settings:", exc)
         if time.time() - last_discover > 15:
             last_discover = time.time()
             wanted = discover_streams()
@@ -720,6 +969,7 @@ def main():
                 "windows": model.windows,
                 "language": model.language,
                 "species_filter": int(model.allowed.sum()) if model.allowed is not None else None,
+                "model": MODEL_INFO,
                 "streams": [
                     {"name": w.state.name, "url": w.state.url, "connected": w.state.connected,
                      "detections": w.state.detections, "error": w.state.error}
@@ -731,8 +981,9 @@ def main():
                             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
                             (json.dumps(status), int(time.time())))
             except sqlite3.Error as exc:
-                log("status:", exc)
-        STOP.wait(5)
+                elog("status:", exc)
+        handle_requests(con, model)
+        STOP.wait(2)
     for w in workers.values():
         w.close()
     writer.pool.shutdown(wait=True)

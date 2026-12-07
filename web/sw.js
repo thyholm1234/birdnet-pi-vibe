@@ -58,6 +58,9 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
+  // Auth state and settings must never come from a cache (a stale "logged_in: true").
+  if (/^\/api\/(auth|login|logout|config|settings)$/.test(url.pathname)) return;
+
   // API: network first, last answer when offline.
   if (url.pathname.startsWith("/api/")) {
     e.respondWith((async () => {

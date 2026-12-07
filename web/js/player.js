@@ -20,6 +20,8 @@ function tick() {
   const p = audio.duration ? audio.currentTime / audio.duration : 0;
   spec.style.setProperty("--progress", p.toFixed(4));
   spec.setAttribute("aria-valuenow", Math.round(p * 100));
+  // The same position shows as a playhead on the playing row's / dialog's spectrogram.
+  if (current) for (const el of document.querySelectorAll(`[data-id="${current.id}"] .spec, [data-spec-id="${current.id}"]`)) { el.style.setProperty("--progress", p.toFixed(4)); el.dataset.live = "1"; }
   if (!audio.paused) raf = requestAnimationFrame(tick);
 }
 
@@ -55,6 +57,19 @@ export function play(det) {
   audio.play().catch(() => {});
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: det.com, artist: det.sci, album: "BirdNET Stream" });
+  }
+}
+
+/** Start (or continue) playing `det` and jump to a fraction (0–1) of the clip. */
+export function seekPlay(det, fraction) {
+  if (!det?.audio) return;
+  const go = () => { if (audio.duration) { audio.currentTime = fraction * audio.duration; tick(); } };
+  if (current?.id !== det.id) {
+    play(det);
+    audio.addEventListener("loadedmetadata", go, { once: true });
+  } else {
+    go();
+    if (audio.paused) audio.play().catch(() => {});
   }
 }
 

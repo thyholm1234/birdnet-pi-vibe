@@ -2,7 +2,7 @@
 // the day's activity per species and hour (with sunrise/sunset).
 import { api } from "../api.js";
 import { html, raw, render, $, $$, num, pct, prettyDate, localDate, addDays, hhmm, sunTimes, hourLabel, speciesHref, ago, hydrateVars } from "../util.js";
-import { LiveSpectrogram } from "../spectrogram.js";
+import { LiveSpectrogram, LIVE_WINDOWS, GAIN_DEFAULT } from "../spectrogram.js";
 import { liveAudio } from "../live.js";
 import { avatar, hydratePhotos } from "../images.js";
 import { play, markRows } from "../player.js";
@@ -15,14 +15,27 @@ let listening = false;
 
 export const title = "Nu";
 
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* blocked */ } },
+};
+
+function readGain() {
+  try {
+    const g = JSON.parse(store.get("bn-live-gain") || "null");
+    if (g && Number.isFinite(g.min) && Number.isFinite(g.max)) return g;
+  } catch { /* ignore */ }
+  return { ...GAIN_DEFAULT };
+}
+
 export async function mount(root, { query }) {
   let date = query.get("date") || localDate();
+  const savedWin = Number(store.get("bn-live-window"));
+  const liveWindow = LIVE_WINDOWS.includes(savedWin) ? savedWin : 20;
+  const gain = readGain();
   render(root, html`
     <header class="page-head">
-      <div>
-        <p class="eyebrow" id="now-eyebrow">${prettyDate(date)}</p>
-        <h1>${state.config?.site_name || "Fuglene omkring dig"}</h1>
-      </div>
+      <h1>${state.config?.site_name || "Fuglene omkring dig"}</h1>
       <div class="date-nav" role="group" aria-label="Vælg dag">
         <button class="icon-btn" data-day="-1" aria-label="Forrige dag"><svg><use href="#i-left"/></svg></button>
         <input type="date" id="now-date" value="${date}" max="${localDate()}" aria-label="Dato">
@@ -35,12 +48,22 @@ export async function mount(root, { query }) {
           <h2 id="live-h">Live-spektrogram</h2>
           <div class="row">
             <select id="stream-pick" aria-label="Lydkilde"></select>
+            <select id="live-window" aria-label="Tidsvindue">${LIVE_WINDOWS.map((w) => html`<option value="${w}" ${w === liveWindow ? "selected" : ""}>${w} sek.</option>`)}</select>
+            <button class="btn small" type="button" popovertarget="gain-pop" id="gain-btn" aria-label="Forstærkning">Forstærkning</button>
             <button class="btn small" id="listen-btn" type="button" aria-pressed="false" hidden><svg><use href="#i-mute"/></svg><span>Lyt med</span></button>
           </div>
         </div>
+        <div id="gain-pop" class="popover stack" popover>
+          <label class="field range-field"><span>Nedre grænse <output id="gain-min-out">${gain.min} dB</output></span>
+            <input type="range" id="gain-min" min="-130" max="-50" step="1" value="${gain.min}"></label>
+          <label class="field range-field"><span>Øvre grænse <output id="gain-max-out">${gain.max} dB</output></span>
+            <input type="range" id="gain-max" min="-60" max="0" step="1" value="${gain.max}"></label>
+          <small class="muted">Sænk den nedre grænse for at se svagere lyde. Sænk den øvre grænse for stærkere farver.</small>
+          <button class="btn small" type="button" id="gain-reset">Nulstil</button>
+        </div>
         <div class="live-wrap">
           <canvas id="live-canvas" width="960" height="360" aria-label="Live-spektrogram fra mikrofonen"></canvas>
-          <div class="live-axis" aria-hidden="true"><span>12 kHz</span><span>8</span><span>4</span><span>0</span></div>
+          <div class="live-axis" aria-hidden="true">${[0, 3, 6, 9, 12].map((k, i, a) => html`<span class="${i === 0 ? "first" : i === a.length - 1 ? "last" : ""}" data-v="${k / 12}">${k === 0 ? "0" : k === 12 ? "12 kHz" : k}</span>`)}</div>
           <div class="live-tags" id="live-tags"></div>
           <div class="live-overlay" id="live-overlay">
             <div class="stack">
@@ -49,6 +72,7 @@ export async function mount(root, { query }) {
             </div>
           </div>
         </div>
+        <div class="live-time" id="live-time" aria-hidden="true"></div>
       </section>
 
       <section class="card area-stats" aria-label="Tal for dagen">
@@ -63,15 +87,39 @@ export async function mount(root, { query }) {
 
       <section class="card area-day" aria-labelledby="day-h">
         <div class="card-head">
-          <h2 id="day-h">Aktivitet pr. time</h2>
+          <h2 id="day-h">Aktivitet pr. time <span class="muted" id="now-day">${prettyDate(date)}</span></h2>
           <div class="sun-legend" id="sun-legend"></div>
         </div>
         <div class="heat-scroll" id="heat"></div>
       </section>
     </div>`);
 
+  hydrateVars(root);
   // --- live spectrogram ---
-  spectro = new LiveSpectrogram($("#live-canvas", root));
+  spectro = new LiveSpectrogram($("#live-canvas", root), { windowSeconds: liveWindow });
+  liveAudio.setRange(gain.min, gain.max);
+  liveAudio.setPitch(state.config?.freqshift?.enabled ? state.config.freqshift.pitch_semitones : 0);
+  const drawTime = (w) => render($("#live-time", root), html`<span>−${w} s</span><span>−${Math.round(w * 2 / 3)}</span><span>−${Math.round(w / 3)}</span><span>nu</span>`);
+  drawTime(liveWindow);
+  $("#live-window", root).addEventListener("change", (e) => {
+    const w = Number(e.target.value);
+    spectro.setWindow(w);
+    drawTime(w);
+    store.set("bn-live-window", String(w));
+  });
+  const applyGain = () => {
+    liveAudio.setRange(gain.min, gain.max);
+    $("#gain-min-out", root).textContent = `${gain.min} dB`;
+    $("#gain-max-out", root).textContent = `${gain.max} dB`;
+    store.set("bn-live-gain", JSON.stringify(gain));
+  };
+  $("#gain-min", root).addEventListener("input", (e) => { gain.min = Number(e.target.value); applyGain(); });
+  $("#gain-max", root).addEventListener("input", (e) => { gain.max = Number(e.target.value); applyGain(); });
+  $("#gain-reset", root).addEventListener("click", () => {
+    Object.assign(gain, GAIN_DEFAULT);
+    $("#gain-min", root).value = gain.min; $("#gain-max", root).value = gain.max;
+    applyGain();
+  });
   const pick = $("#stream-pick", root);
   const streams = await loadStreams(pick);
   const startBtn = $("#live-start", root);
@@ -91,7 +139,7 @@ export async function mount(root, { query }) {
       liveAudio.listen(listening);
       $("#live-overlay", root).hidden = true;
       listenBtn.hidden = false;
-      render($("#live-tags", root), html`<span class="chip">${name}</span><span class="chip">${mode}</span>`);
+      render($("#live-tags", root), html`<span>${name} · ${mode}</span>`);
       sessionStorage.setItem("bn-live", name);
     } catch (e) {
       $("#live-msg", root).textContent = `Kunne ikke forbinde: ${e.message}`;
@@ -112,7 +160,7 @@ export async function mount(root, { query }) {
 
   // --- day data ---
   const load = async () => {
-    $("#now-eyebrow", root).textContent = prettyDate(date);
+    $("#now-day", root).textContent = prettyDate(date);
     let s;
     try {
       s = await api.get("summary", { date });

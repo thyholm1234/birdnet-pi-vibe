@@ -167,6 +167,17 @@ func (im *Importer) Preview(source string) (*ImportPreview, error) {
 	if cf := im.configFile(); cf != "" {
 		p.ConfigFile = strings.TrimPrefix(cf, im.legacyDir)
 		p.Config = parseConf(cf)
+		for _, k := range []string{"FLICKR_API_KEY"} { // secrets never go to the browser
+			if p.Config[k] != "" {
+				p.Config[k] = maskedSecret
+			}
+		}
+		if n := len(readLines(firstExisting(im.legacyDir, "apprise.txt", "BirdNET-Pi/apprise.txt"))); n > 0 {
+			p.Config["APPRISE_URLS"] = fmt.Sprintf("%d adresse(r)", n)
+		}
+		if n := len(readList(firstExisting(im.legacyDir, "whitelist_species_list.txt", "BirdNET-Pi/whitelist_species_list.txt"))); n > 0 {
+			p.Config["WHITELIST"] = fmt.Sprintf("%d arter", n)
+		}
 	}
 	return p, nil
 }
@@ -179,7 +190,13 @@ func parseConf(path string) map[string]string {
 	}
 	defer f.Close()
 	keep := map[string]bool{"SITE_NAME": true, "LATITUDE": true, "LONGITUDE": true, "CONFIDENCE": true,
-		"SENSITIVITY": true, "OVERLAP": true, "SF_THRESH": true, "DATABASE_LANG": true, "EXTRACTION_LENGTH": true}
+		"SENSITIVITY": true, "OVERLAP": true, "SF_THRESH": true, "DATABASE_LANG": true, "EXTRACTION_LENGTH": true,
+		"AUDIOFMT": true, "FULL_DISK": true, "PRIVACY_THRESHOLD": true, "BIRDNETPI_URL": true, "HEARTBEAT_URL": true,
+		"FLICKR_API_KEY": true, "FLICKR_FILTER_EMAIL": true, "FREQSHIFT_PITCH": true, "RAW_SPECTROGRAM": true,
+		"APPRISE_NOTIFICATION_TITLE": true, "APPRISE_NOTIFICATION_BODY": true, "APPRISE_NOTIFY_EACH_DETECTION": true,
+		"APPRISE_NOTIFY_NEW_SPECIES": true, "APPRISE_NOTIFY_NEW_SPECIES_EACH_DAY": true, "APPRISE_WEEKLY_REPORT": true,
+		"APPRISE_MINIMUM_SECONDS_BETWEEN_NOTIFICATIONS_PER_SPECIES": true, "APPRISE_ONLY_NOTIFY_SPECIES_NAMES": true,
+		"APPRISE_ONLY_NOTIFY_SPECIES_NAMES_2": true}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -266,6 +283,78 @@ func (im *Importer) applyConfig() {
 	if v := c["DATABASE_LANG"]; v != "" {
 		patch["language"] = v
 	}
+	// Settings that map one-to-one onto the new options.
+	if v := strings.ToLower(c["AUDIOFMT"]); v == "mp3" || v == "flac" || v == "wav" || v == "ogg" {
+		patch["audio_format"] = v
+	} else if v == "aac" {
+		patch["audio_format"] = "mp3" // not offered here
+	}
+	if v := strings.ToLower(c["FULL_DISK"]); v == "purge" || v == "keep" {
+		patch["full_disk"] = v
+	}
+	// BirdNET-Pi's PRIVACY_THRESHOLD is not on the same scale as ours (0 = off), so only on/off is taken over.
+	if f, ok := num("PRIVACY_THRESHOLD"); ok {
+		patch["privacy_filter"] = f > 0
+	}
+	if v := c["BIRDNETPI_URL"]; v != "" {
+		patch["public_url"] = v
+	}
+	if v := c["HEARTBEAT_URL"]; v != "" {
+		patch["heartbeat_url"] = v
+	}
+	if v := c["FLICKR_API_KEY"]; v != "" {
+		patch["flickr_api_key"] = v
+		patch["image_source"] = "flickr"
+		if u := c["FLICKR_FILTER_EMAIL"]; u != "" {
+			patch["flickr_user"] = u
+		}
+	}
+	if f, ok := num("FREQSHIFT_PITCH"); ok && f != 0 {
+		// BirdNET-Pi counts in cents (e.g. -1500); small numbers are taken as semitones already.
+		semis := abs(f)
+		if semis > 12 {
+			semis /= 100
+		}
+		patch["freqshift"] = map[string]any{"enabled": true, "pitch_semitones": -semis}
+	}
+	if v := c["RAW_SPECTROGRAM"]; v != "" {
+		patch["minimal_spectrograms"] = v == "1"
+	}
+	notif := map[string]any{}
+	flag := func(k, key string) {
+		if v, ok := c[k]; ok {
+			notif[key] = v == "1"
+		}
+	}
+	if v := c["APPRISE_NOTIFICATION_TITLE"]; v != "" {
+		notif["title"] = convertVars(v)
+	}
+	if v := c["APPRISE_NOTIFICATION_BODY"]; v != "" {
+		notif["body"] = convertVars(v)
+	}
+	flag("APPRISE_NOTIFY_EACH_DETECTION", "each_detection")
+	flag("APPRISE_NOTIFY_NEW_SPECIES", "new_species")
+	flag("APPRISE_NOTIFY_NEW_SPECIES_EACH_DAY", "new_species_today")
+	flag("APPRISE_WEEKLY_REPORT", "weekly_report")
+	if f, ok := num("APPRISE_MINIMUM_SECONDS_BETWEEN_NOTIFICATIONS_PER_SPECIES"); ok && f >= 0 {
+		notif["min_seconds_per_species"] = int(f)
+	}
+	if v := c["APPRISE_ONLY_NOTIFY_SPECIES_NAMES"]; v != "" {
+		notif["only_species"] = splitNames(v)
+	}
+	if v := c["APPRISE_ONLY_NOTIFY_SPECIES_NAMES_2"]; v != "" {
+		notif["exclude_species"] = splitNames(v)
+	}
+	if urls := readLines(firstExisting(im.legacyDir, "apprise.txt", "BirdNET-Pi/apprise.txt")); len(urls) > 0 {
+		notif["apprise_urls"] = urls
+		notif["enabled"] = true
+	}
+	if len(notif) > 0 {
+		patch["notifications"] = notif
+	}
+	if wl := readList(firstExisting(im.legacyDir, "whitelist_species_list.txt", "BirdNET-Pi/whitelist_species_list.txt")); len(wl) > 0 {
+		patch["whitelist"] = wl
+	}
 	if inc := readList(firstExisting(im.legacyDir, "include_species_list.txt", "BirdNET-Pi/include_species_list.txt")); len(inc) > 0 {
 		patch["include"] = inc
 	}
@@ -274,6 +363,44 @@ func (im *Importer) applyConfig() {
 	}
 	raw, _ := jsonMarshal(patch)
 	_, _, _ = im.settings.Update(raw, "")
+}
+
+func abs(f float64) float64 {
+	if f < 0 {
+		return -f
+	}
+	return f
+}
+
+// convertVars: BirdNET-Pi writes $comname etc. like we do; this only trims stray quotes.
+func convertVars(v string) string { return strings.TrimSpace(v) }
+
+func splitNames(v string) []string {
+	var out []string
+	for _, n := range strings.Split(v, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// readLines returns the non-empty, non-comment lines of a text file.
+func readLines(path string) []string {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Old species lists hold "Sci_Common" lines; we keep the scientific name.

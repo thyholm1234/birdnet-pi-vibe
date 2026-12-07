@@ -32,7 +32,7 @@ CREATE INDEX        IF NOT EXISTS det_conf    ON detections(sci_name, confidence
 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS status   (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
-`
+` + imageSchema
 
 func openDB(dataDir string) (*sql.DB, error) {
 	dsn := "file:" + filepath.Join(dataDir, "birdnet.db") +

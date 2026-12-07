@@ -39,21 +39,62 @@ Hvert lydkort `<navn>` findes som:
 * Mangler driveren, indlæses `snd-usb-audio` automatisk.
 * Hvert kort prøver flere lydformater, indtil ét virker; holdes kortet af PipeWire/PulseAudio,
   bruges lydserveren i stedet.
-* Problemer forklares i almindeligt sprog under **Indstillinger → Lydkilder**.
+* Problemer forklares i almindeligt sprog under **Indstillinger → Lyd**.
 * Alle tjenester genstarter selv; logs er små og komprimerede (skåner SD-kort).
+
+## Indstillinger
+
+Indstillingerne er delt i undersider med en fast sidemenu: **Sted**, **Genkendelse** (sikkerhed,
+følsomhed, overlap, artsfilter med liste over arter der passerer nu, privatlivsfilter), **Arter**
+(kun / aldrig / tillad altid), **Lyd** (kilder, klip-længde, lydformat mp3/ogg/flac/wav og kvalitet,
+minimalistiske spektrogrammer), **Lagring** (alder, plads, hvad der sker når disken er fuld),
+**Notifikationer**, **Integrationer** (Home Assistant, BirdWeather, heartbeat, offentlig adresse),
+**Import** og **App** (tema, billedkilde, frekvensforskydning, logniveau, systemstatus).
+Hver underside gemmer for sig; Gem-knappen er slukket, til noget ændres, og siden advarer ved
+ugemte ændringer.
+
+Beskyt ændringer med `ADMIN_PASSWORD` i `.env`. Uden login er siderne skrivebeskyttede.
+
+## Notifikationer (Apprise)
+
+Genkenderen sender beskeder med [Apprise](https://github.com/caronc/apprise/wiki), som kender over
+100 tjenester (ntfy, Gotify, Telegram, Pushover, Discord, e-mail, webhooks …). Indsæt én adresse pr.
+linje under **Indstillinger → Notifikationer**, vælg hvornår der sendes (ny art, ny art i dag, hvert
+fund, ugerapport hver mandag, mindste tid pr. art, kun/udelad arter) og tryk **Send testbesked**.
+Titel og tekst kan bruge `$comname $sciname $confidence $date $time $listenurl $friendlyurl`; de to
+sidste kræver en offentlig adresse (`public_url` eller `PUBLIC_URL`). Adresserne kan indeholde
+hemmeligheder og vises skjult efter de er gemt. Browser-beskeder er en separat, lokal mulighed.
+
+## Fuglebilleder
+
+Billedkilden vælges under **App**: Wikipedia (standard, ingen nøgle), Flickr eller ingen. Flickr
+kræver en API-nøgle fra flickr.com/services/apps; den bliver på serveren, som slår billeder op
+(kun fotos med fri licens, eller kun en bestemt brugers) og husker svarene i databasen.
 
 ## Home Assistant
 
-Slå MQTT til under **Indstillinger → Home Assistant**. En "BirdNET"-enhed dukker op med sensorerne
+Slå MQTT til under **Indstillinger → Integrationer**. En "BirdNET"-enhed dukker op med sensorerne
 *Seneste fugl*, *Seneste sikkerhed*, *Fund i dag*, *Arter i dag* og en hændelse (`detection` /
 `new_species`) for hvert fund – klar til automatiseringer. Uden MQTT: REST-sensor på `/api/ha`.
-Appen kan vises i et dashboard med et Webside-kort.
+
+Appen kan vises i et dashboard med et Webside-kort. Står Home Assistant på HTTPS, skal appen også
+nås over HTTPS (fx bag en omvendt proxy). Så sættes login-cookien med `SameSite=None; Secure;
+Partitioned`, og som reserve sendes en signeret token som `Authorization: Bearer`, hvis browseren
+alligevel blokerer cookies i kortet. Over almindelig HTTP bruges `SameSite=Lax`.
+
+## Live-spektrogram og «Lyt med»
+
+Spektrogrammet viser et fast tidsvindue (10, 20, 30 eller 60 sekunder) uanset skærmens frekvens.
+**Forstærkning** justerer farveskalaen. Under **App** kan **frekvensforskydning** sænke tonehøjden
+på «Lyt med», så høje fuglestemme kan høres ved nedsat hørelse (kræver HTTPS eller localhost);
+spektrogrammet viser altid den rigtige frekvens.
 
 ## Import fra den gamle BirdNET-Pi
 
 Sæt `LEGACY_DIR` i `.env` til den gamle hjemmemappe (fx `/home/pi`, eller en kopi), og vælg
 **Indstillinger → Import**. Fund, optagelser (afspilles direkte fra den gamle mappe eller kopieres
-ind), placering, tærskler og artslister flyttes med. Man kan også uploade `birds.db` direkte.
+ind), placering, tærskler, lydformat, notifikationer (`apprise.txt`), Flickr, frekvensforskydning og
+artslister (også «tillad altid») flyttes med. Man kan også uploade `birds.db` direkte.
 Import kan køres flere gange; dubletter springes over.
 
 ## Bygget med

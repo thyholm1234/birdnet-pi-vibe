@@ -45,7 +45,7 @@ self.onmessage = ({ data }) => {
         if (db > peak) peak = db;
       }
     }
-    const range = 80;
+    const range = 90; // same dynamic range as ffmpeg's drange=90
     const pixels = new Uint8ClampedArray(width * height * 4);
     for (let y = 0; y < height; y++) {
       const b = Math.floor(((height - 1 - y) / height) * topBin);
