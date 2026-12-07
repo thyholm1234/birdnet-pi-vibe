@@ -535,7 +535,13 @@ func (a *App) handleSystem(w http.ResponseWriter, r *http.Request) {
 	if a.db.QueryRow(`SELECT value, updated FROM status WHERE key='analyzer'`).Scan(&raw, &updated) == nil {
 		analyzer = json.RawMessage(raw)
 	}
+	var bw json.RawMessage
+	var bwRaw string
+	if a.db.QueryRow(`SELECT value FROM status WHERE key='birdweather'`).Scan(&bwRaw) == nil {
+		bw = json.RawMessage(bwRaw)
+	}
 	writeJSON(w, 200, map[string]any{
+		"birdweather":    bw,
 		"version":        version,
 		"uptime":         int(time.Since(a.started).Seconds()),
 		"disk":           disk,

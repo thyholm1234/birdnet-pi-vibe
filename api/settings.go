@@ -8,33 +8,41 @@ import (
 	"errors"
 	"math"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Settings is the single document shared with the analyzer (table settings, key "config").
 type Settings struct {
-	SiteName         string        `json:"site_name"`
-	Latitude         *float64      `json:"latitude"`
-	Longitude        *float64      `json:"longitude"`
-	Confidence       float64       `json:"confidence"`
-	Sensitivity      float64       `json:"sensitivity"`
-	Overlap          float64       `json:"overlap"`
-	SFThresh         float64       `json:"sf_thresh"`
-	PrivacyFilter    bool          `json:"privacy_filter"`
-	PrivacyThreshold float64       `json:"privacy_threshold"`
-	ClipSeconds      float64       `json:"clip_seconds"`
-	Language         string        `json:"language"`
-	Include          []string      `json:"include"`
-	Exclude          []string      `json:"exclude"`
-	AutoStreams      bool          `json:"auto_streams"`
-	Streams          []StreamEntry `json:"streams"`
-	RetentionDays    int           `json:"retention_days"`
-	KeepBest         int           `json:"keep_best"`
-	MinFreeGB        float64       `json:"min_free_gb"`
-	ShowImages       bool          `json:"show_images"`
-	SetupDone        bool          `json:"setup_done"`
-	MQTT             MQTTSettings  `json:"mqtt"`
+	SiteName         string              `json:"site_name"`
+	Latitude         *float64            `json:"latitude"`
+	Longitude        *float64            `json:"longitude"`
+	Confidence       float64             `json:"confidence"`
+	Sensitivity      float64             `json:"sensitivity"`
+	Overlap          float64             `json:"overlap"`
+	SFThresh         float64             `json:"sf_thresh"`
+	PrivacyFilter    bool                `json:"privacy_filter"`
+	PrivacyThreshold float64             `json:"privacy_threshold"`
+	ClipSeconds      float64             `json:"clip_seconds"`
+	Language         string              `json:"language"`
+	Include          []string            `json:"include"`
+	Exclude          []string            `json:"exclude"`
+	AutoStreams      bool                `json:"auto_streams"`
+	Streams          []StreamEntry       `json:"streams"`
+	RetentionDays    int                 `json:"retention_days"`
+	KeepBest         int                 `json:"keep_best"`
+	MinFreeGB        float64             `json:"min_free_gb"`
+	ShowImages       bool                `json:"show_images"`
+	SetupDone        bool                `json:"setup_done"`
+	MQTT             MQTTSettings        `json:"mqtt"`
+	BirdWeather      BirdWeatherSettings `json:"birdweather"`
+}
+
+// BirdWeatherSettings: share soundscapes and detections with BirdWeather (the analyzer uploads).
+type BirdWeatherSettings struct {
+	Enabled bool   `json:"enabled"`
+	Token   string `json:"token"`
 }
 
 type StreamEntry struct {
@@ -102,6 +110,10 @@ func (s *Settings) normalize() {
 		s.KeepBest = 0
 	}
 	s.MinFreeGB = clamp(s.MinFreeGB, 0, 1000)
+	s.BirdWeather.Token = strings.TrimSpace(s.BirdWeather.Token)
+	if s.BirdWeather.Token == "" {
+		s.BirdWeather.Enabled = false
+	}
 	if s.MQTT.Topic == "" {
 		s.MQTT.Topic = d.MQTT.Topic
 	}
@@ -165,13 +177,16 @@ func (st *SettingsStore) Update(patch []byte, ifMatch string) (Settings, string,
 	}
 	next := st.cur
 	// Keep the stored MQTT password when the form sends it back masked.
-	oldPass := next.MQTT.Password
+	oldPass, oldToken := next.MQTT.Password, next.BirdWeather.Token
 	if err := json.Unmarshal(patch, &next); err != nil {
 		st.mu.Unlock()
 		return Settings{}, "", err
 	}
 	if next.MQTT.Password == maskedSecret {
 		next.MQTT.Password = oldPass
+	}
+	if next.BirdWeather.Token == maskedSecret {
+		next.BirdWeather.Token = oldToken
 	}
 	next.normalize()
 	if err := st.save(next); err != nil {
@@ -198,6 +213,9 @@ const maskedSecret = "••••••••"
 func (s Settings) Public() Settings {
 	if s.MQTT.Password != "" {
 		s.MQTT.Password = maskedSecret
+	}
+	if s.BirdWeather.Token != "" {
+		s.BirdWeather.Token = maskedSecret
 	}
 	return s
 }

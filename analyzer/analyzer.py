@@ -20,6 +20,8 @@ import sqlite3
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -61,6 +63,7 @@ DEFAULTS = {
     "exclude": [],
     "auto_streams": True,
     "streams": [],
+    "birdweather": {"enabled": False, "token": ""},
 }
 
 STOP = threading.Event()
@@ -291,8 +294,208 @@ class Writer:
             )
             log(f"{source}: {p.com} ({p.sci}) {p.confidence:.0%}")
             notify(cur.lastrowid)
+            if cur.rowcount and BIRDWEATHER.wanted():
+                BIRDWEATHER.enqueue(p, audio, meta)
         except Exception as exc:  # never let one clip stop the analyzer
             log("could not save detection:", exc)
+
+
+# -------------------------------------------------------------- birdweather --
+
+BW_API = "https://app.birdweather.com/api/v1/stations"
+BW_DIR = os.path.join(DATA_DIR, "birdweather")
+BW_MAX_AGE = 3 * 24 * 3600     # give up on a detection after three days offline
+BW_MAX_QUEUE = 500             # …or when more than this many wait (protects the disk)
+BW_BACKOFF = (30, 120, 600, 1800, 3600)
+
+
+def english_names() -> dict[str, str]:
+    names: dict[str, str] = {}
+    try:
+        with open(os.path.join(MODEL_DIR, "labels", "labels_en.txt"), encoding="utf-8") as fh:
+            for line in fh:
+                sci, _, com = line.rstrip("\n").partition("_")
+                if sci:
+                    names[sci] = com or sci
+    except OSError:
+        pass
+    return names
+
+
+class BirdWeather:
+    """Shares each detection (its audio clip + a detection record) with BirdWeather.
+
+    Detections go through a persistent outbox, so a network outage never loses them and
+    uploading never blocks the analyzer. The station token lives in the URL, so URLs are
+    never logged.
+    """
+
+    def __init__(self):
+        self.con = None
+        self.names = english_names()
+        self.wake = threading.Event()
+        self.thread = None
+        self.sent = 0
+        self.last_ok = 0
+        self.last_error = ""
+
+    def wanted(self) -> bool:
+        cfg = SETTINGS["birdweather"] or {}
+        return bool(cfg.get("enabled") and str(cfg.get("token", "")).strip())
+
+    def start(self):
+        os.makedirs(BW_DIR, exist_ok=True)
+        self.con = db_connect()
+        self.con.execute("""CREATE TABLE IF NOT EXISTS birdweather_outbox (
+            id INTEGER PRIMARY KEY, created INTEGER NOT NULL, ts_iso TEXT NOT NULL,
+            sci TEXT NOT NULL, com TEXT NOT NULL, confidence REAL NOT NULL,
+            lat REAL, lon REAL, t_start REAL NOT NULL, t_end REAL NOT NULL,
+            clip TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            next_try INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '')""")
+        self.thread = threading.Thread(target=self._run, name="birdweather", daemon=True)
+        self.thread.start()
+
+    # -- producer (called from the writer thread) --
+    def enqueue(self, p: "Pending", audio: np.ndarray, meta: dict):
+        try:
+            pad = max(0.0, (float(SETTINGS["clip_seconds"]) - 3.0) / 2.0)
+            clip_len = len(audio) / SR
+            # Where in the clip the detection sits (the clip may be shorter at the edges).
+            t_start = max(0.0, min(pad, clip_len))
+            t_end = min(clip_len, t_start + max(3.0, (p.end - p.start) / SR))
+            when = datetime.fromtimestamp(p.ts).astimezone()
+            name = f"{int(p.ts)}-{safe(p.sci)}.flac"
+            path = os.path.join(BW_DIR, name)
+            res = subprocess.run(
+                ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                 "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "flac", path],
+                input=audio.tobytes(), capture_output=True, timeout=60)
+            if res.returncode != 0:
+                log("birdweather: FLAC encoding failed:", res.stderr.decode(errors="replace")[-200:])
+                return
+            lat, lon = meta.get("lat"), meta.get("lon")
+            self.con.execute(
+                """INSERT INTO birdweather_outbox(created, ts_iso, sci, com, confidence, lat, lon, t_start, t_end, clip)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (int(time.time()), when.isoformat(timespec="seconds"), p.sci, self.names.get(p.sci, p.com), round(float(p.confidence), 4),
+                 float(lat) if lat not in (None, "") else None, float(lon) if lon not in (None, "") else None,
+                 round(t_start, 2), round(t_end, 2), name))
+            self.wake.set()
+        except Exception as exc:
+            log("birdweather: could not queue detection:", exc)
+
+    # -- consumer --
+    def _run(self):
+        while not STOP.is_set():
+            try:
+                self._drain()
+                self._publish_status()
+            except Exception as exc:
+                log("birdweather:", exc)
+            self.wake.wait(15)
+            self.wake.clear()
+
+    def _pending(self) -> int:
+        return self.con.execute("SELECT COUNT(*) FROM birdweather_outbox").fetchone()[0]
+
+    def _drain(self):
+        now = int(time.time())
+        # Drop what is hopelessly old, and the oldest entries beyond the cap.
+        for row in self.con.execute("SELECT id, clip FROM birdweather_outbox WHERE created < ? "
+                                    "OR id <= (SELECT COALESCE(MAX(id), 0) - ? FROM birdweather_outbox)",
+                                    (now - BW_MAX_AGE, BW_MAX_QUEUE)).fetchall():
+            self._finish(row[0], row[1])
+        if not self.wanted():
+            return  # switched off: keep the outbox, send when it is switched on again
+        cfg = SETTINGS["birdweather"]
+        token = str(cfg["token"]).strip()
+        rows = self.con.execute("SELECT id, ts_iso, sci, com, confidence, lat, lon, t_start, t_end, clip, attempts "
+                                "FROM birdweather_outbox WHERE next_try <= ? ORDER BY id LIMIT 20", (now,)).fetchall()
+        for row in rows:
+            if STOP.is_set() or not self.wanted():
+                return
+            ok, permanent, err = self._send(token, row)
+            if ok:
+                self.sent += 1
+                self.last_ok = int(time.time())
+                self.last_error = ""
+                self._finish(row[0], row[9])
+            elif permanent:
+                self.last_error = err
+                log("birdweather: dropped detection:", err)
+                self._finish(row[0], row[9])
+            else:
+                self.last_error = err
+                wait = BW_BACKOFF[min(row[10], len(BW_BACKOFF) - 1)]
+                self.con.execute("UPDATE birdweather_outbox SET attempts=attempts+1, next_try=?, error=? WHERE id=?",
+                                 (int(time.time()) + wait, err[:200], row[0]))
+                # The network or the service is probably down: stop and try again later.
+                break
+
+    def _finish(self, row_id: int, clip: str):
+        self.con.execute("DELETE FROM birdweather_outbox WHERE id=?", (row_id,))
+        try:
+            os.remove(os.path.join(BW_DIR, clip))
+        except OSError:
+            pass
+
+    def _post(self, url: str, body: bytes, ctype: str, timeout: int):
+        req = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": ctype})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def _send(self, token: str, row) -> tuple[bool, bool, str]:
+        """Returns (ok, permanent_failure, error text). The token is never part of the error."""
+        _, ts_iso, sci, com, conf, lat, lon, t_start, t_end, clip, _ = row
+        path = os.path.join(BW_DIR, clip)
+        try:
+            with open(path, "rb") as fh:
+                flac = fh.read()
+        except OSError:
+            return False, True, "clip missing"
+        base = f"{BW_API}/{urllib.parse.quote(token, safe='')}"
+        try:
+            code, body = self._post(f"{base}/soundscapes?timestamp={urllib.parse.quote(ts_iso)}", flac, "audio/flac", 30)
+            try:
+                sdata = json.loads(body)
+            except ValueError:
+                sdata = {}
+            if code >= 500 or code == 429:
+                return False, False, f"BirdWeather svarede {code}"
+            if code in (401, 403, 404):
+                return False, False, "BirdWeather afviste tokenet – tjek at det er rigtigt"
+            if code >= 400 or not sdata.get("success"):
+                return False, True, f"soundscape afvist ({code}): {str(sdata.get('message', ''))[:120]}"
+            payload = {
+                "timestamp": ts_iso, "soundscapeId": sdata["soundscape"]["id"],
+                "soundscapeStartTime": t_start, "soundscapeEndTime": t_end,
+                "commonName": com, "scientificName": sci,
+                "algorithm": "2p4", "confidence": conf,
+            }
+            if lat is not None and lon is not None:
+                payload["lat"], payload["lon"] = lat, lon
+            code, body = self._post(f"{base}/detections", json.dumps(payload).encode(), "application/json", 20)
+            if code >= 500 or code == 429:
+                return False, False, f"BirdWeather svarede {code}"
+            if code >= 400:
+                return False, True, f"fund afvist ({code})"
+            return True, False, ""
+        except (urllib.error.URLError, OSError, TimeoutError, KeyError) as exc:
+            reason = getattr(exc, "reason", exc)
+            return False, False, f"ingen forbindelse til BirdWeather ({type(reason).__name__})"
+
+    def _publish_status(self):
+        status = {"enabled": self.wanted(), "queued": self._pending(), "sent": self.sent,
+                  "last_ok": self.last_ok, "error": self.last_error}
+        self.con.execute("INSERT INTO status(key, value, updated) VALUES('birdweather', ?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
+                         (json.dumps(status), int(time.time())))
+
+
+BIRDWEATHER = BirdWeather()
 
 
 def notify(det_id):
@@ -490,6 +693,7 @@ def main():
     model = Model()
     log(f"model loaded ({THREADS} threads)")
     writer = Writer()
+    BIRDWEATHER.start()
     workers: dict[str, StreamWorker] = {}
     started = time.time()
     last_discover = 0.0
