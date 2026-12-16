@@ -329,6 +329,64 @@ def safe(s: str) -> str:
     return re.sub(r"[^\w.-]+", "_", s, flags=re.UNICODE).strip("_")[:80]
 
 
+# ------------------------------------------------------------ spectrograms --
+
+SPEC_W, SPEC_H, SPEC_MAX_HZ = 1200, 384, 12000
+
+
+def _viridis() -> np.ndarray:
+    stops = [(0, (68, 1, 84)), (0.13, (71, 44, 122)), (0.25, (59, 81, 139)), (0.38, (44, 113, 142)),
+             (0.5, (33, 144, 141)), (0.63, (39, 173, 129)), (0.75, (92, 200, 99)), (0.88, (170, 220, 50)),
+             (1, (253, 231, 37))]
+    t = np.linspace(0, 1, 256)
+    xs = [s[0] for s in stops]
+    return np.stack([np.interp(t, xs, [s[1][c] for s in stops]) for c in range(3)], 1).astype(np.uint8)
+
+
+VIRIDIS = _viridis()
+
+
+def spectrogram_rgb(samples: np.ndarray, width: int = SPEC_W, height: int = SPEC_H) -> np.ndarray:
+    """0–12 kHz spectrogram as rows×cols×RGB, high frequencies at the top.
+
+    Levels follow the clip, not full scale: the noise floor (median level) is just above
+    the darkest colour and the loudest sound is the brightest, with at least 45 dB between
+    them so a clip of pure noise stays dark. A quiet bird far away is as readable as a loud
+    one nearby (ffmpeg's showspectrumpic measures from 0 dBFS, which left field recordings
+    almost black)."""
+    n_fft, pad = 1024, 2048                    # 21 ms window at 48 kHz, zero-padded for smooth rows
+    x = samples.astype(np.float32) / 32768.0
+    x = x - x.mean()
+    if len(x) < n_fft:
+        x = np.pad(x, (0, n_fft - len(x)))
+    starts = np.linspace(0, len(x) - n_fft, width).astype(np.int64)
+    frames = x[starts[:, None] + np.arange(n_fft)] * np.hanning(n_fft).astype(np.float32)
+    power = np.abs(np.fft.rfft(frames, n=pad, axis=1)) ** 2
+    top = int(round(SPEC_MAX_HZ / (SR / 2) * (pad // 2)))
+    edges = np.linspace(0, top, height + 1).astype(np.int64)
+    rows = np.add.reduceat(power[:, :top], edges[:-1], axis=1) / np.maximum(1, np.diff(edges))
+    db = 10 * np.log10(rows + 1e-12)
+    lo = float(np.median(db)) + 4.0
+    hi = max(float(np.percentile(db, 99.95)), lo + 45.0)
+    v = np.clip((db - lo) / (hi - lo), 0, 1) ** 0.75
+    img = VIRIDIS[(v * 255).astype(np.uint8)]  # (width, height, 3)
+    return np.ascontiguousarray(img.transpose(1, 0, 2)[::-1])
+
+
+def write_spectrogram(samples: np.ndarray, path: str) -> str:
+    """Writes a WebP spectrogram; returns an error text, empty on success."""
+    try:
+        img = spectrogram_rgb(samples)
+        res = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{img.shape[1]}x{img.shape[0]}", "-i", "-",
+             "-frames:v", "1", "-c:v", "libwebp", "-quality", "70", path],
+            input=img.tobytes(), capture_output=True, timeout=60)
+        return res.stderr.decode(errors="replace")[-300:] if res.returncode != 0 else ""
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        return type(exc).__name__
+
+
 class Writer:
     """Encodes clips + spectrograms off the audio thread and stores rows."""
 
@@ -378,18 +436,14 @@ class Writer:
                 cmd = [
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                     "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "-",
-                    "-filter_complex",
-                    "[0:a]asplit[a][s];[s]showspectrumpic=s=1200x384:legend=0:fscale=lin:scale=log:"
-                    "color=viridis:stop=12000:drange=90[img]",
-                    "-map", "[a]", *codec, os.path.join(out_root, audio_rel),
-                    "-map", "[img]", "-frames:v", "1", "-c:v", "libwebp", "-quality", "72",
-                    os.path.join(out_root, spec_rel),
+                    *codec, os.path.join(out_root, audio_rel),
                 ]
                 try:
                     res = subprocess.run(cmd, input=audio.tobytes(), capture_output=True, timeout=60)
                     failed = res.stderr.decode(errors="replace")[-300:] if res.returncode != 0 else ""
                 except (subprocess.TimeoutExpired, OSError) as exc:  # e.g. a share that hangs
                     failed = type(exc).__name__
+                failed = failed or write_spectrogram(audio, os.path.join(out_root, spec_rel))
                 if failed:
                     elog("clip encoding failed:", failed)
                     spec_rel = None if not os.path.exists(os.path.join(out_root, spec_rel)) else spec_rel
