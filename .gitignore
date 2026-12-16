@@ -5,3 +5,4 @@ legacy/
 *.log
 __pycache__/
 *.pyc
+/api/api

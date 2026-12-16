@@ -19,6 +19,9 @@ const routes = [
 
 const viewRef = { el: $("#view") };
 let lastUrl = location.href;
+// Set when a new version of the app took over this page: the next in-app navigation
+// becomes a full page load, so old and new modules are never mixed.
+let outdated = false;
 
 /** Leaving a settings page with unsaved changes asks first. */
 function canLeave() {
@@ -69,6 +72,7 @@ export function navigate(href, { replace = false } = {}) {
   if (url.origin !== location.origin) { location.href = href; return; }
   if (url.pathname + url.search === location.pathname + location.search) return;
   if (!canLeave()) return;
+  if (outdated) { location[replace ? "replace" : "assign"](url); return; }
   history[replace ? "replaceState" : "pushState"](null, "", url);
   scrollTo({ top: 0 });
   route({ focus: true });
@@ -85,6 +89,7 @@ document.addEventListener("click", (e) => {
 });
 addEventListener("popstate", () => {
   if (!canLeave()) { history.pushState(null, "", lastUrl); return; } // stay where we were
+  if (outdated) { location.reload(); return; }
   route({ focus: false });
 });
 
@@ -200,10 +205,22 @@ async function boot() {
 
   if ("serviceWorker" in navigator) {
     const hadController = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-    // A new version took over: offer a reload instead of mixing old and new files.
+    const reg = navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => null);
+    // A new version took over: offer a reload, and reload by itself on the next navigation,
+    // instead of mixing old and new files.
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (hadController) toast("Ny version klar", { action: "Genindlæs", href: "#reload", timeout: 15000 });
+      if (!hadController || outdated) return;
+      outdated = true;
+      toast("Ny version klar", { action: "Genindlæs", href: "#reload", timeout: 15000 });
+    });
+    // An app left open for days still picks up new versions.
+    document.addEventListener("visibilitychange", async () => {
+      if (!document.hidden) (await reg)?.update().catch(() => {});
+    });
+    // Load every view's code now, while it is the same version as the page.
+    (window.requestIdleCallback || setTimeout)(() => {
+      for (const r of routes) r.load().catch(() => {});
+      import("./detail.js").catch(() => {});
     });
     navigator.serviceWorker.addEventListener("message", (e) => {
       if (e.data?.type === "navigate") navigate(e.data.url);

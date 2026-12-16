@@ -568,8 +568,10 @@ func securityHeaders(h http.Handler) http.Handler {
 		}
 		hd.Set("Referrer-Policy", "same-origin")
 		// Home Assistant may show the app in a dashboard iframe, so framing is allowed.
+		// connect-src lists the photo hosts too: the service worker fetches (and caches) photos,
+		// and a worker's fetch() is checked against connect-src, not img-src.
 		hd.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob: https://upload.wikimedia.org https://live.staticflickr.com; "+
-			"connect-src 'self' https://*.wikipedia.org; media-src 'self' blob:; style-src 'self'; script-src 'self'; "+
+			"connect-src 'self' https://*.wikipedia.org https://upload.wikimedia.org https://live.staticflickr.com; media-src 'self' blob:; style-src 'self'; script-src 'self'; "+
 			"worker-src 'self'; object-src 'none'; base-uri 'self'")
 		h.ServeHTTP(w, r)
 	})

@@ -21,6 +21,23 @@ export const COLORMAP = (() => {
   return lut;
 })();
 
+/** Viridis, the colour map of saved spectrograms (same stops as the analyzer's). */
+const VIRIDIS = (() => {
+  const stops = [
+    [0, 68, 1, 84], [0.13, 71, 44, 122], [0.25, 59, 81, 139], [0.38, 44, 113, 142], [0.5, 33, 144, 141],
+    [0.63, 39, 173, 129], [0.75, 92, 200, 99], [0.88, 170, 220, 50], [1, 253, 231, 37],
+  ];
+  const lut = new Uint8ClampedArray(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let k = 0;
+    while (k < stops.length - 2 && t > stops[k + 1][0]) k++;
+    const [t0, ...c0] = stops[k], [t1, ...c1] = stops[k + 1];
+    for (let c = 0; c < 3; c++) lut[i * 3 + c] = c0[c] + (c1[c] - c0[c]) * ((t - t0) / (t1 - t0));
+  }
+  return lut;
+})();
+
 export const LIVE_WINDOWS = [10, 20, 30, 60];
 export const GAIN_DEFAULT = { min: -100, max: -25 };
 const COLUMN_MS = 25;          // analysis rate: one spectrum snapshot every ~25 ms
@@ -168,7 +185,9 @@ function getWorker() {
 let decodeCtx;
 /** Render a recording's spectrogram into a canvas (FFT runs in a worker). */
 export async function renderClip(url, canvas) {
-  const buf = await (await fetch(url)).arrayBuffer();
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const buf = await res.arrayBuffer();
   decodeCtx ??= new OfflineAudioContext(1, 1, 48000);
   const audio = await decodeCtx.decodeAudioData(buf);
   const samples = audio.getChannelData(0);
@@ -176,7 +195,7 @@ export async function renderClip(url, canvas) {
   const id = ++seq;
   const result = await new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    getWorker().postMessage({ id, samples, sampleRate: audio.sampleRate, width, height, maxFreq: 12000, colormap: COLORMAP }, [samples.buffer]);
+    getWorker().postMessage({ id, samples, sampleRate: audio.sampleRate, width, height, maxFreq: 12000, colormap: VIRIDIS }, [samples.buffer]);
   });
   canvas.width = width; canvas.height = height;
   canvas.getContext("2d").putImageData(new ImageData(result.pixels, width, height), 0, 0);
